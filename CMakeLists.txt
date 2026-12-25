@@ -1,15 +1,10 @@
-cmake_minimum_required(VERSION 3.5)
+cmake_minimum_required(VERSION 3.16)
 
-set(PROJECT_VER "1.0.0")
-set(PROJECT_VER_NUMBER 20231101)
+set(PROJECT_VER "0.1.0")
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 
+# build only the components required by main
+idf_build_set_property(MINIMAL_BUILD ON)
+
 project(esp32-dual-rs485-conv)
-idf_build_set_property(CXX_COMPILE_OPTIONS "-std=gnu++14;-Os" APPEND)
-idf_build_set_property(C_COMPILE_OPTIONS "-Os" APPEND)
-idf_build_set_property(COMPILE_OPTIONS "-Wno-unused-function" APPEND)
-idf_build_set_property(COMPILE_OPTIONS "-Wno-format-nonliteral" APPEND)
-idf_build_set_property(COMPILE_OPTIONS "-Wno-format-security" APPEND)
-idf_build_set_property(COMPILE_OPTIONS "-Wformat=0" APPEND)
-idf_build_set_property(COMPILE_OPTIONS "-Wno-error=maybe-uninitialized" APPEND)

@@ -1,0 +1,39 @@
+#pragma once
+
+#include <cstdint>
+#include <vector>
+
+#include "esp_err.h"
+#include "system/config.h"
+
+namespace wifi {
+
+// Connect to the router. The SoftAP is started when no router is
+// configured, or while the router can not be reached.
+esp_err_t begin(const AppConfig &cfg);
+
+// SoftAP SSID, unique per board
+const char *device_name();
+// device_name() in lower case, the board is reachable as <host_name>.local
+const char *host_name();
+
+struct Status {
+    bool connected;   // has an IP address from the router
+    char ssid[33];    // router
+    char ip[16];
+    int rssi;
+    bool ap_active;
+};
+Status status();
+
+struct Network {
+    char ssid[33];
+    int rssi;
+    bool secure;
+};
+// Scan in the background, takes about 10 seconds. Does nothing if already running.
+void start_scan();
+// Networks found so far, strongest first. Returns true while scanning.
+bool scan_result(std::vector<Network> &networks);
+
+}  // namespace wifi

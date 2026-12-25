@@ -1,3 +1,33 @@
+#include "esp_log.h"
+#include "network/tcp_bridge.h"
+#include "network/web_server.h"
+#include "network/wifi.h"
+#include "peripheral/button.h"
+#include "peripheral/led.h"
+#include "peripheral/rs485.h"
+#include "system/config.h"
+
+static const char *TAG = "main";
+
+static Rs485 s_rs485[RS485_CHANNEL_COUNT];
+static TcpBridge s_bridge[RS485_CHANNEL_COUNT];
+
 extern "C" void app_main() {
-    
+    Rs485::hold_receive_mode();
+    led::init();
+    ESP_ERROR_CHECK(config::init());
+    button::init();
+
+    const AppConfig cfg = config::load();
+    ESP_ERROR_CHECK(wifi::begin(cfg));
+
+    static const char PARITY[] = {'N', 'E', 'O'};
+    for (int i = 0; i < RS485_CHANNEL_COUNT; i++) {
+        const ChannelConfig &ch = cfg.channel[i];
+        ESP_LOGI(TAG, "CH%d: %lu %u%c%u, TCP port %u", i + 1, (unsigned long)ch.baudrate, ch.data_bits,
+                 PARITY[(int)ch.parity], ch.stop_bits, ch.tcp_port);
+        ESP_ERROR_CHECK(s_rs485[i].begin(RS485_PINS[i], ch));
+        ESP_ERROR_CHECK(s_bridge[i].begin(i, s_rs485[i], ch.tcp_port));
+    }
+    ESP_ERROR_CHECK(web::begin(s_bridge));
 }
