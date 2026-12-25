@@ -45,3 +45,11 @@ Settings page
 3. Once connected to the router the SoftAP is turned off. Open `http://rs485-conv-xxxxxx.local`
 
 The page has no login: anyone on the same network can change the settings.
+
+Hardware test
+---
+Connect a USB-RS485 converter to each channel, join the board's network and run:
+
+```shell
+$ python tests/rs485_tcp_test.py --host 192.168.4.1 --ch1 /dev/ttyUSB0 --ch2 /dev/ttyUSB1
+```
