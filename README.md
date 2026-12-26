@@ -20,13 +20,17 @@ Build and flash
 ---
 The target (`esp32c5`) is set in `sdkconfig.defaults`.
 
+`sdkconfig` is created by the first build from `sdkconfig.defaults` and the defaults of ESP-IDF, and is not part of the
+repository. Settings that the firmware needs belong into `sdkconfig.defaults`. An existing `sdkconfig` does not follow later
+changes there: compare, or delete it to create it again (this also discards your own `menuconfig` changes).
+
 ```shell
 $ idf.py menuconfig   # optional: "RS485 WiFi Converter"
 $ idf.py build
 $ idf.py -p /dev/ttyACM0 flash monitor
 ```
 
-Default pin map (`menuconfig` > RS485 WiFi Converter > Pin map)
+Pin map (`main/include/hardware.h`)
 ---
 | Function | GPIO | TCP port |
 |---|---|---|
@@ -45,11 +49,13 @@ Settings page
 ---
 1. Connect to the `YOG-RS485-XXXXXX` Wi-Fi (default password: `yogyui1234`) and open `http://192.168.4.1`
 2. Log in with `admin` / `admin` and change the password in the system settings
-3. Set the router, SoftAP password and TCP ports (network settings) and RS485 (serial settings). Only Wi-Fi and SoftAP
-   changes restart the board, everything else is applied at once.
-4. Once connected to the router the SoftAP is turned off. Open `http://yog-rs485-xxxxxx.local`
+3. Set the router, SoftAP password and TCP ports (network settings) and RS485 (serial settings). Only Wi-Fi, SoftAP
+   and host name changes restart the board, everything else is applied at once.
+4. Once connected to the router the SoftAP is turned off. Open `http://YOG-RS485-XXXXXX.local`,
+   or the host name set in the network settings
 
-The page uses HTTP without encryption: use it only in a trusted network. The TCP ports have no login.
+The page uses HTTP without encryption: use it only in a trusted network. The TCP ports have no login,
+but can be limited to a list of IP addresses.
 A forgotten password can only be cleared with the factory reset button.
 
 The page is available in Korean and English. Its status tab shows the system, and the traffic of the RS485 and TCP side
@@ -60,6 +66,9 @@ Settings of a channel
 | Setting | Meaning |
 |---|---|
 | Maximum clients | TCP clients at the same time, 1 to 8, default 3 |
+| Keep alive | Seconds until a silent TCP client is checked, default 30, 0: off. Without an answer it is disconnected about 15 s later |
+| Timeout | Disconnect a TCP client after this many seconds without data in both directions, default 0: never |
+| Allowed IP addresses | Optional, for both channels: only these addresses or ranges (`192.168.0.0/24`) may connect to the TCP ports. The settings page stays reachable. Not a protection against somebody who takes over an allowed address |
 | When the maximum is reached | Refuse the new client (default), or disconnect the oldest one |
 | Protocol | None: data is passed on unchanged. Modbus: Modbus TCP server for Modbus RTU devices, answers with exception 0x0B when a device does not respond within 1 s |
 | Buffer size | Upper limit of one bundle, not a fill level to wait for. Data goes to TCP as soon as reception pauses (gap time) |
@@ -72,7 +81,8 @@ System functions of the page
 - **Export / import**: the settings as a JSON file, without the administrator account. The Wi-Fi passwords are only
   included on request, unencrypted, and after entering the administrator password.
 - **Firmware update**: upload `build/esp32-dual-rs485-conv.bin`. Damaged files and firmware of other projects are refused.
-  A new firmware that crashes within about 10 seconds after its start is replaced by the previous one. This needs the bootloader of
+  A new firmware that crashes within about 10 seconds after its start, or does not reach the router within 3 minutes, is
+  replaced by the previous one. From the command line: `python3 scripts/ota_update.py --host <address>`. The rollback needs the bootloader of
   version 0.2.0 or later: flash once with `idf.py flash` before the first update.
 - **Restart**: the whole system, only the serial ports (TCP clients stay connected) or only the network.
 

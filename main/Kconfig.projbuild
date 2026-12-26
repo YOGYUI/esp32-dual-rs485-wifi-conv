@@ -1,52 +1,5 @@
 menu "RS485 WiFi Converter"
 
-    menu "Pin map"
-        comment "GPIO15 is the PSRAM chip select on N8R8 modules and must not be used"
-
-        config APP_CH1_TXD_GPIO
-            int "Channel 1 TXD (DI)"
-            range 0 28
-            default 11
-        config APP_CH1_RXD_GPIO
-            int "Channel 1 RXD (RO)"
-            range 0 28
-            default 12
-        config APP_CH1_RTS_GPIO
-            int "Channel 1 RTS (DE, /RE)"
-            range 0 28
-            default 24
-
-        config APP_CH2_TXD_GPIO
-            int "Channel 2 TXD (DI)"
-            range 0 28
-            default 0
-        config APP_CH2_RXD_GPIO
-            int "Channel 2 RXD (RO)"
-            range 0 28
-            default 1
-        config APP_CH2_RTS_GPIO
-            int "Channel 2 RTS (DE, /RE)"
-            range 0 28
-            default 23
-
-        config APP_STATUS_LED_GPIO
-            int "Status LED (-1: not used)"
-            range -1 28
-            default 25
-        config APP_ACTIVITY_LED_GPIO
-            int "RS485 activity LED (-1: not used)"
-            range -1 28
-            default 26
-        config APP_LED_ACTIVE_HIGH
-            bool "LEDs are active high"
-            default y
-
-        config APP_BUTTON_GPIO
-            int "Factory reset button, active low (-1: not used)"
-            range -1 28
-            default 28
-    endmenu
-
     config APP_BUTTON_HOLD_MS
         int "Factory reset hold time (ms)"
         range 1000 30000

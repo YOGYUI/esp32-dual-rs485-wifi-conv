@@ -1,3 +1,25 @@
+/**
+ * @file web_server.cpp
+ * @brief 설정 페이지와 JSON API
+ *
+ * API 목록 (로그인이 필요 없는 것은 앞의 세 개뿐)
+ * - GET  /             설정 페이지
+ * - POST /api/login    로그인. 쿠키로 세션을 시작
+ * - POST /api/logout   로그아웃
+ * - POST /api/account  관리자 계정 변경 (현재 비밀번호 필요)
+ * - GET  /api/config   현재 설정 (비밀번호 제외)
+ * - POST /api/config   설정 저장과 적용
+ * - GET  /api/status   상태와 통계. 페이지가 3초마다 요청
+ * - POST /api/scan     주변 Wi-Fi 검색 시작
+ * - GET  /api/scan     검색 결과
+ * - POST /api/export   비밀번호를 포함한 설정 (현재 비밀번호 필요)
+ * - POST /api/firmware 펌웨어 업데이트. 본문은 bin 파일 그대로
+ * - POST /api/restart  선택한 기능 다시 시작
+ * - POST /api/reset    공장 초기화
+ *
+ * 실패하면 4xx/5xx 상태와 {"error": "코드"}를 돌려줍니다. 코드에 해당하는 문장은 index.html의 ERRORS에 있습니다.
+ * 요청은 웹 서버 태스크 하나에서 차례로 처리하므로, 처리 함수끼리는 동시에 실행되지 않습니다.
+ */
 #include "network/web_server.h"
 
 #include <cstring>
@@ -20,18 +42,28 @@
 #include "system/ota.h"
 
 static const char *TAG = "web";
+/** JSON 요청의 최대 크기 (바이트) */
 static constexpr size_t MAX_BODY_SIZE = 4096;
+/** 세션 토큰을 담는 쿠키 이름 */
 static constexpr char COOKIE[] = "session";
-// Wrong passwords before the login is locked for a while
+/** 이 횟수만큼 비밀번호를 틀리면 잠시 로그인을 막음 */
 static constexpr int LOGIN_ATTEMPTS = 5;
+/** 로그인을 막는 시간 */
 static constexpr int64_t LOGIN_LOCK_US = 30 * 1000000LL;
 
+/** 펌웨어에 포함된 index.html의 시작과 끝. 이름은 main/CMakeLists.txt의 파일 이름으로 정해짐 */
 extern const char INDEX_START[] asm("_binary_index_html_start");
 extern const char INDEX_END[] asm("_binary_index_html_end");
 
+/** 채널별 브리지 배열 */
 static TcpBridge *s_bridges;
 
-// Takes ownership of json
+/**
+ * @brief JSON 응답을 보냄
+ * @param req    요청
+ * @param json   보낼 JSON. 이 함수가 해제하므로 호출한 뒤에는 사용할 수 없음
+ * @param status HTTP 상태
+ */
 static esp_err_t send_json(httpd_req_t *req, cJSON *json, const char *status = HTTPD_200) {
     char *text = cJSON_PrintUnformatted(json);
     cJSON_Delete(json);
@@ -44,12 +76,19 @@ static esp_err_t send_json(httpd_req_t *req, cJSON *json, const char *status = H
     return err;
 }
 
+/**
+ * @brief 오류 응답을 보냄
+ * @param req    요청
+ * @param status HTTP 상태
+ * @param error  오류 코드
+ */
 static esp_err_t send_error(httpd_req_t *req, const char *status, const char *error) {
     cJSON *json = cJSON_CreateObject();
     cJSON_AddStringToObject(json, "error", error);
     return send_json(req, json, status);
 }
 
+/** 설정 페이지를 보냄. X-Frame-Options는 다른 사이트가 페이지를 몰래 끼워 넣어 클릭을 유도하는 것을 막음 */
 static esp_err_t get_index(httpd_req_t *req) {
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
@@ -57,27 +96,33 @@ static esp_err_t get_index(httpd_req_t *req) {
     return httpd_resp_send(req, INDEX_START, INDEX_END - INDEX_START);
 }
 
+/** 성공 응답 {"ok": true}를 보냄 */
 static esp_err_t send_ok(httpd_req_t *req) {
     cJSON *json = cJSON_CreateObject();
     cJSON_AddBoolToObject(json, "ok", true);
     return send_json(req, json);
 }
 
+/** 쿠키에서 세션 토큰을 읽음. 없으면 false */
 static bool get_token(httpd_req_t *req, char (&token)[session::TOKEN_SIZE]) {
     size_t size = sizeof(token);
     return httpd_req_get_cookie_val(req, COOKIE, token, &size) == ESP_OK;
 }
 
+/** 로그인한 요청인지 확인 */
 static bool is_logged_in(httpd_req_t *req) {
     char token[session::TOKEN_SIZE];
-    // The page asks for the status all the time, even when nobody is there
+    // 상태는 사람이 없어도 페이지가 계속 요청하므로, 사용한 것으로 보지 않아야 세션이 만료됨
     const bool renew = strcmp(req->uri, "/api/status") != 0;
     return get_token(req, token) && session::is_valid(token, renew);
 }
 
-// Read a JSON request. Returns nullptr after sending an error. The caller frees the result.
+/**
+ * @brief JSON 요청의 본문을 읽음
+ * @return JSON. 호출한 쪽에서 해제. 실패하면 오류 응답을 이미 보냈으므로 nullptr을 받은 쪽은 그냥 끝내면 됨
+ */
 static cJSON *receive_json(httpd_req_t *req) {
-    // Browsers do not send this type from other sites without asking first (CSRF)
+    // 브라우저는 다른 사이트에서 이 형식을 허락 없이 보내지 못함 (CSRF 방지)
     char type[32] = "";
     httpd_req_get_hdr_value_str(req, "Content-Type", type, sizeof(type));
     if (strncmp(type, "application/json", 16) != 0) {
@@ -105,12 +150,18 @@ static cJSON *receive_json(httpd_req_t *req) {
     return json;
 }
 
+/** JSON에서 문자열을 읽음. 없거나 문자열이 아니면 빈 문자열 */
 static const char *get_text(const cJSON *json, const char *name) {
     const char *text = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(json, name));
     return text ? text : "";
 }
 
-// Returns false after sending an error
+/**
+ * @brief 아이디와 비밀번호를 확인하고 틀린 횟수를 셈
+ *
+ * 5번 틀리면 30초 동안 맞는 비밀번호도 받지 않습니다. 횟수는 모든 접속이 함께 사용합니다.
+ * @return 맞으면 true. 틀리면 오류 응답을 보낸 뒤 false
+ */
 static bool check_password(httpd_req_t *req, const char *user, const char *password) {
     static int failures;
     static int64_t locked_until;
@@ -131,6 +182,11 @@ static bool check_password(httpd_req_t *req, const char *user, const char *passw
     return false;
 }
 
+/**
+ * @brief 세션을 만들고 쿠키를 보냄
+ *
+ * HttpOnly는 스크립트가 쿠키를 읽지 못하게 하고, SameSite=Strict는 다른 사이트에서 온 요청에 쿠키가 붙지 않게 합니다.
+ */
 static esp_err_t start_session(httpd_req_t *req) {
     char token[session::TOKEN_SIZE];
     session::create(token);
@@ -140,6 +196,7 @@ static esp_err_t start_session(httpd_req_t *req) {
     return send_ok(req);
 }
 
+/** POST /api/login: { "user", "password" } */
 static esp_err_t post_login(httpd_req_t *req) {
     cJSON *json = receive_json(req);
     if (!json) return ESP_OK;
@@ -148,12 +205,14 @@ static esp_err_t post_login(httpd_req_t *req) {
     return ok ? start_session(req) : ESP_OK;
 }
 
+/** POST /api/logout */
 static esp_err_t post_logout(httpd_req_t *req) {
     char token[session::TOKEN_SIZE];
     if (get_token(req, token)) session::remove(token);
     return send_ok(req);
 }
 
+/** 새 아이디와 비밀번호의 길이를 확인. 문제가 없으면 nullptr, 있으면 오류 코드 */
 static const char *check_account(const char *user, const char *password) {
     const size_t user_len = strlen(user), password_len = strlen(password);
     if (user_len == 0 || user_len > account::USER_MAX) return "user";
@@ -161,6 +220,7 @@ static const char *check_account(const char *user, const char *password) {
     return nullptr;
 }
 
+/** 현재 비밀번호를 확인하고 계정을 변경. 다른 기기의 세션은 모두 끝내고 이 브라우저만 다시 로그인시킴 */
 static esp_err_t change_account(httpd_req_t *req, const cJSON *json) {
     char user[account::USER_MAX + 1];
     account::user_name(user);
@@ -178,6 +238,7 @@ static esp_err_t change_account(httpd_req_t *req, const cJSON *json) {
     return start_session(req);
 }
 
+/** POST /api/account: { "current_password", "user", "new_password" } */
 static esp_err_t post_account(httpd_req_t *req) {
     cJSON *json = receive_json(req);
     if (!json) return ESP_OK;
@@ -186,6 +247,7 @@ static esp_err_t post_account(httpd_req_t *req) {
     return err;
 }
 
+/** GET /api/config: 저장된 설정과 계정 정보 */
 static esp_err_t get_config(httpd_req_t *req) {
     cJSON *json = settings_json::to_json(config::load());
     char user[account::USER_MAX + 1];
@@ -196,7 +258,7 @@ static esp_err_t get_config(httpd_req_t *req) {
     return send_json(req, json);
 }
 
-// With the current password: whoever has only the session must not get the Wi-Fi password
+/** POST /api/export: { "current_password" }. 세션만 훔친 사람이 Wi-Fi 비밀번호를 볼 수 없도록 비밀번호를 다시 확인 */
 static esp_err_t post_export(httpd_req_t *req) {
     cJSON *json = receive_json(req);
     if (!json) return ESP_OK;
@@ -207,6 +269,7 @@ static esp_err_t post_export(httpd_req_t *req) {
     return ok ? send_json(req, settings_json::to_json(config::load(), true)) : ESP_OK;
 }
 
+/** 통신량을 JSON으로 변환 */
 static cJSON *traffic_json(const Traffic &traffic) {
     cJSON *json = cJSON_CreateObject();
     cJSON_AddNumberToObject(json, "received_bytes", (double)traffic.received_bytes);
@@ -218,6 +281,7 @@ static cJSON *traffic_json(const Traffic &traffic) {
     return json;
 }
 
+/** 채널 하나의 통계와 접속 중인 클라이언트를 JSON으로 변환 */
 static cJSON *channel_json(TcpBridge &bridge) {
     const TcpBridge::Stats stats = bridge.stats();
     cJSON *json = cJSON_CreateObject();
@@ -226,6 +290,7 @@ static cJSON *channel_json(TcpBridge &bridge) {
     cJSON_AddItemToObject(json, "tcp", tcp);
     cJSON_AddNumberToObject(tcp, "accepted", stats.accepted);
     cJSON_AddNumberToObject(tcp, "refused", stats.refused);
+    cJSON_AddNumberToObject(tcp, "blocked", stats.blocked);
     cJSON_AddNumberToObject(tcp, "replaced", stats.replaced);
     cJSON *clients = cJSON_AddArrayToObject(tcp, "clients");
     for (const auto &client : stats.clients) {
@@ -238,6 +303,7 @@ static cJSON *channel_json(TcpBridge &bridge) {
     return json;
 }
 
+/** GET /api/status: 기기 정보, 메모리, 시간, Wi-Fi 상태, 채널별 통계 */
 static esp_err_t get_status(httpd_req_t *req) {
     const esp_app_desc_t *app = esp_app_get_description();
     cJSON *json = cJSON_CreateObject();
@@ -247,7 +313,7 @@ static esp_err_t get_status(httpd_req_t *req) {
     char built[sizeof(app->date) + sizeof(app->time) + 1];
     snprintf(built, sizeof(built), "%s %s", app->date, app->time);
     cJSON_AddStringToObject(json, "built", built);
-    // The date is not updated by every incremental build, the id is
+    // 빌드 날짜는 일부만 다시 빌드하면 바뀌지 않지만, 이 값은 내용이 바뀌면 항상 달라짐
     char id[9];
     esp_app_get_elf_sha256(id, sizeof(id));
     cJSON_AddStringToObject(json, "build_id", id);
@@ -281,11 +347,13 @@ static esp_err_t get_status(httpd_req_t *req) {
     return send_json(req, json);
 }
 
+/** POST /api/scan: 검색을 시작하고 바로 응답 */
 static esp_err_t post_scan(httpd_req_t *req) {
     wifi::start_scan();
     return send_json(req, cJSON_CreateObject());
 }
 
+/** GET /api/scan: 검색이 끝났는지와 지금까지의 결과 */
 static esp_err_t get_scan(httpd_req_t *req) {
     std::vector<wifi::Network> networks;
     cJSON *json = cJSON_CreateObject();
@@ -301,19 +369,25 @@ static esp_err_t get_scan(httpd_req_t *req) {
     return send_json(req, json);
 }
 
+/** 1초 뒤에 보드를 다시 시작하는 태스크. 처리 함수에서 바로 다시 시작하면 응답을 보내지 못함 */
 static void restart_task(void *) {
-    vTaskDelay(pdMS_TO_TICKS(1000));  // let the response reach the browser
-    ota::confirm();                   // somebody logged in, the firmware works
+    vTaskDelay(pdMS_TO_TICKS(1000));  // 응답이 브라우저에 도착할 시간
+    ota::confirm();                   // 로그인해서 요청할 수 있었으므로 펌웨어는 정상
     esp_restart();
 }
 
+/** 0.5초 뒤에 Wi-Fi를 다시 연결하는 태스크. 먼저 응답을 보내기 위해 분리함 */
 static void reconnect_task(void *) {
     vTaskDelay(pdMS_TO_TICKS(500));
     wifi::reconnect();
     vTaskDelete(nullptr);
 }
 
-// Tells the page whether it has to wait for the board
+/**
+ * @brief 성공 응답을 보내고 필요하면 보드를 다시 시작
+ * @param req     요청
+ * @param restart true이면 다시 시작. 페이지는 이 값을 보고 기다릴지 정함
+ */
 static esp_err_t send_restart(httpd_req_t *req, bool restart) {
     cJSON *json = cJSON_CreateObject();
     cJSON_AddBoolToObject(json, "ok", true);
@@ -323,32 +397,47 @@ static esp_err_t send_restart(httpd_req_t *req, bool restart) {
     return ESP_OK;
 }
 
+/** UART를 다시 시작할 필요가 없는지 확인. 시리얼 설정을 추가하면 여기에도 넣어야 바로 적용됨 */
 static bool same_serial(const ChannelConfig &a, const ChannelConfig &b) {
     return a.baudrate == b.baudrate && a.data_bits == b.data_bits && a.parity == b.parity && a.stop_bits == b.stop_bits &&
            a.buffer_size == b.buffer_size && a.gap_time == b.gap_time && a.flow_control == b.flow_control &&
            a.protocol == b.protocol;
 }
 
+/** TCP를 다시 시작할 필요가 없는지 확인. TCP 설정을 추가하면 여기에도 넣어야 바로 적용됨 */
 static bool same_tcp(const ChannelConfig &a, const ChannelConfig &b) {
-    // The clients have to know about another protocol
+    // 프로토콜이 바뀌면 클라이언트도 알아야 하므로 접속을 끊음
     return a.tcp_port == b.tcp_port && a.max_clients == b.max_clients && a.when_full == b.when_full &&
+           a.keep_alive == b.keep_alive && a.tcp_timeout == b.tcp_timeout &&
            a.protocol == b.protocol;
 }
 
-// Restart only what changed. Returns true when the board has to restart.
+/**
+ * @brief 저장한 설정을 실행 중인 기능에 적용. 바뀐 부분만 다시 시작함
+ *
+ * - 공유기, SoftAP 비밀번호, Host Name: 보드 전체를 다시 시작해야 함
+ * - NTP 서버: 동기화만 다시 시작
+ * - 허용 IP: 바로 적용
+ * - 채널 설정: 그 채널의 UART 또는 TCP만 다시 시작
+ * @param old 이전 설정
+ * @param cfg 새 설정
+ * @return 보드를 다시 시작해야 하면 true
+ */
 static bool apply_config(const AppConfig &old, const AppConfig &cfg) {
     if (strcmp(old.sta_ssid, cfg.sta_ssid) != 0 || strcmp(old.sta_password, cfg.sta_password) != 0 ||
-        strcmp(old.ap_password, cfg.ap_password) != 0) {
+        strcmp(old.ap_password, cfg.ap_password) != 0 || strcmp(old.host_name, cfg.host_name) != 0) {
         return true;
     }
     if (strcmp(old.ntp_server, cfg.ntp_server) != 0) time_sync::begin(cfg.ntp_server);
     for (int i = 0; i < RS485_CHANNEL_COUNT; i++) {
         const ChannelConfig &a = old.channel[i], &b = cfg.channel[i];
+        s_bridges[i].set_ip_filter(cfg.ip_filter);
         s_bridges[i].restart(b, !same_serial(a, b), !same_tcp(a, b));
     }
     return false;
 }
 
+/** POST /api/config: 받은 항목을 확인하고, 저장하고, 적용함 */
 static esp_err_t post_config(httpd_req_t *req) {
     cJSON *json = receive_json(req);
     if (!json) return ESP_OK;
@@ -367,6 +456,7 @@ static esp_err_t post_config(httpd_req_t *req) {
     return send_restart(req, apply_config(old, cfg));
 }
 
+/** POST /api/restart: { "system", "serial", "network" } 중 true인 것을 다시 시작. system이면 나머지는 필요 없음 */
 static esp_err_t post_restart(httpd_req_t *req) {
     cJSON *json = receive_json(req);
     if (!json) return ESP_OK;
@@ -387,8 +477,13 @@ static esp_err_t post_restart(httpd_req_t *req) {
     return send_restart(req, system);
 }
 
+/**
+ * @brief POST /api/firmware: 펌웨어를 받으면서 바로 플래시에 기록
+ *
+ * 파일 전체를 메모리에 둘 수 없어, 데이터를 읽는 함수를 ota::install()에 넘깁니다. 이 함수는 시간 초과를 세 번까지 견딥니다.
+ */
 static esp_err_t post_firmware(httpd_req_t *req) {
-    // This type is not sent from other sites without asking first (CSRF)
+    // 브라우저는 다른 사이트에서 이 형식을 허락 없이 보내지 못함 (CSRF 방지)
     char type[32] = "";
     httpd_req_get_hdr_value_str(req, "Content-Type", type, sizeof(type));
     if (strcmp(type, "application/octet-stream") != 0) return send_error(req, "415 Unsupported Media Type", "type");
@@ -405,7 +500,7 @@ static esp_err_t post_firmware(httpd_req_t *req) {
     };
     const char *error = ota::install(receive, req->content_len);
     if (error) {
-        // A browser only shows the answer after sending everything
+        // 브라우저는 모두 보낸 뒤에야 응답을 읽으므로 나머지를 받아서 버림
         char discard[256];
         while (left > 0 && receive(discard, left < sizeof(discard) ? left : sizeof(discard)) > 0) {
         }
@@ -415,6 +510,7 @@ static esp_err_t post_firmware(httpd_req_t *req) {
     return send_restart(req, true);
 }
 
+/** POST /api/reset: 설정과 계정을 지우고 모든 세션을 끝낸 뒤 다시 시작 */
 static esp_err_t post_reset(httpd_req_t *req) {
     ESP_LOGW(TAG, "factory reset");
     const esp_err_t err = config::reset();
@@ -426,7 +522,12 @@ static esp_err_t post_reset(httpd_req_t *req) {
     return send_restart(req, true);
 }
 
-// Every handler that is not registered with this one is open to everybody
+/**
+ * @brief 로그인한 요청만 처리 함수로 넘김
+ *
+ * @warning protect로 감싸지 않은 처리 함수는 누구나 호출할 수 있습니다. 새 API는 반드시 protect<...>로 등록하세요.
+ * @tparam HANDLER 로그인한 뒤에 호출할 처리 함수
+ */
 template <esp_err_t (*HANDLER)(httpd_req_t *)>
 static esp_err_t protect(httpd_req_t *req) {
     return is_logged_in(req) ? HANDLER(req) : send_error(req, "401 Unauthorized", "unauthorized");
@@ -434,13 +535,19 @@ static esp_err_t protect(httpd_req_t *req) {
 
 namespace web {
 
+/**
+ * @brief 웹 서버를 시작하고 처리 함수를 등록
+ *
+ * 새 API를 추가하면 handlers에 넣고, 개수가 max_uri_handlers를 넘지 않는지 확인하세요.
+ * lru_purge_enable은 연결이 가득 차면 가장 오래 쓰지 않은 연결을 닫습니다.
+ */
 esp_err_t begin(TcpBridge (&bridges)[RS485_CHANNEL_COUNT]) {
     s_bridges = bridges;
     session::init();
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 8192;
-    cfg.task_priority = 4;  // below the bridge
+    cfg.task_priority = 4;  // 브리지보다 낮게: 페이지 때문에 통신이 늦어지지 않게 함
     cfg.max_open_sockets = 5;
     cfg.lru_purge_enable = true;
     cfg.max_uri_handlers = 16;

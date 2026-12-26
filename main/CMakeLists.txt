@@ -2,6 +2,7 @@ idf_component_register(
      SRCS
           "main.cpp"
           "src/network/ble_provisioning.cpp"
+          "src/network/ip_filter.cpp"
           "src/network/modbus.cpp"
           "src/network/session.cpp"
           "src/network/settings_json.cpp"

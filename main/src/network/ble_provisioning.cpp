@@ -1,3 +1,17 @@
+/**
+ * @file ble_provisioning.cpp
+ * @brief 블루투스 설정의 구현
+ *
+ * 진행 순서
+ * 1. 앱이 접속해 코드(CONFIG_APP_BLE_POP)로 암호화된 연결을 만듦 (prov-session)
+ * 2. 주변 Wi-Fi를 검색해 목록을 보여 줌 (prov-scan)
+ * 3. 공유기 이름과 비밀번호를 보내고 연결을 지시함 (prov-config: set_router, apply_router)
+ * 4. 앱이 결과를 반복해서 물어봄 (get_status)
+ * 5. 연결에 성공하면 supervisor_task가 설정을 저장하고 다시 시작함
+ *
+ * ESP-IDF의 프로비저닝 관리자는 Wi-Fi 모드와 저장소를 직접 다루어 우리 코드와 충돌하므로 사용하지 않습니다.
+ * 아래의 엔드포인트는 그 관리자와 같은 것이라 같은 앱을 쓸 수 있습니다.
+ */
 #include "network/ble_provisioning.h"
 
 #include <atomic>
@@ -20,24 +34,28 @@
 #include "wifi_provisioning/wifi_config.h"
 #include "wifi_provisioning/wifi_scan.h"
 
-// The IDF provisioning manager is not used, because it takes over the Wi-Fi mode and
-// storage. The endpoints below are the ones it provides, so the same apps work.
+// 이름과 인자는 ESP-IDF의 wifi_provisioning 컴포넌트가 정한 것이며, 처리 함수는
+// 블루투스 호스트 태스크에서 호출됨
 
 static const char *TAG = "ble";
 
+/** 앱이 접속하지 않으면 블루투스를 끄는 시간 */
 static constexpr int64_t TIMEOUT_US = CONFIG_APP_BLE_TIMEOUT_MIN * 60 * 1000000LL;
-// Time for the app to read the result
+/** 성공한 뒤 다시 시작하기까지의 시간. 앱이 결과를 읽을 수 있게 함 */
 static constexpr uint32_t RESTART_DELAY_MS = 10000;
 
+/** 블루투스 통신 객체. 꺼져 있으면 nullptr */
 static protocomm_t *s_protocomm;
+/** 앱이 접속해 있는지 */
 static std::atomic<bool> s_client_connected{false};
-// Used by the Bluetooth host task only
+// 블루투스 호스트 태스크에서만 사용
 static wifi_prov_config_set_data_t s_router;
 static std::vector<wifi::Network> s_networks;
 
-// Settings to store when the router accepts the connection
+/** 공유기 연결에 성공하면 저장할 설정 */
 static AppConfig s_new_config;
 
+/** 앱이 보낸 공유기 이름과 비밀번호를 확인하고 보관. 연결은 apply_router()에서 시작 */
 static esp_err_t set_router(const wifi_prov_config_set_data_t *data, wifi_prov_ctx_t **) {
     const size_t password_len = strnlen(data->password, sizeof(data->password));
     if (data->ssid[0] == '\0' || (password_len > 0 && password_len < 8) || password_len > 63) return ESP_ERR_INVALID_ARG;
@@ -45,6 +63,11 @@ static esp_err_t set_router(const wifi_prov_config_set_data_t *data, wifi_prov_c
     return ESP_OK;
 }
 
+/**
+ * @brief 보관한 공유기로 연결을 시작
+ *
+ * 아직 저장하지 않습니다. 비밀번호가 틀렸을 때 잘못된 설정이 남지 않게 하기 위해서입니다.
+ */
 static esp_err_t apply_router(wifi_prov_ctx_t **) {
     if (s_router.ssid[0] == '\0') return ESP_ERR_INVALID_STATE;
     const wifi::Attempt attempt = wifi::attempt();
@@ -57,6 +80,7 @@ static esp_err_t apply_router(wifi_prov_ctx_t **) {
     return wifi::try_router(cfg.sta_ssid, cfg.sta_password);
 }
 
+/** 연결 진행 상태를 앱이 이해하는 값으로 바꿔 알려 줌 */
 static esp_err_t get_status(wifi_prov_config_get_data_t *result, wifi_prov_ctx_t **) {
     *result = {};
     switch (wifi::attempt()) {
@@ -91,20 +115,23 @@ static esp_err_t get_status(wifi_prov_config_get_data_t *result, wifi_prov_ctx_t
     return ESP_OK;
 }
 
+/** 주변 Wi-Fi 검색. 앱이 완료를 기다리는 방식(blocking)이면 끝날 때까지 돌아가지 않음 */
 static esp_err_t start_scan(bool blocking, bool, uint8_t, uint32_t, wifi_prov_scan_ctx_t **) {
     wifi::start_scan();
-    // Apps read the results right after this. The Bluetooth controller keeps the connection meanwhile.
+    // 앱은 이 뒤에 바로 결과를 읽음. 기다리는 동안의 접속은 블루투스 컨트롤러가 유지함
     while (blocking && wifi::scan_result(s_networks)) vTaskDelay(pdMS_TO_TICKS(100));
     return ESP_OK;
 }
 
+/** 검색이 끝났는지와 찾은 개수를 알려 줌 */
 static esp_err_t get_scan_status(bool *finished, uint16_t *count, wifi_prov_scan_ctx_t **) {
-    // The entries requested next refer to this copy
+    // 이어서 요청하는 항목 번호는 이 복사본을 기준으로 함
     *finished = !wifi::scan_result(s_networks);
     *count = s_networks.size();
     return ESP_OK;
 }
 
+/** 검색 결과의 index번째 항목을 알려 줌 */
 static esp_err_t get_scan_result(uint16_t index, wifi_prov_scan_result_t *result, wifi_prov_scan_ctx_t **) {
     if (index >= s_networks.size()) return ESP_ERR_INVALID_ARG;
     const wifi::Network &network = s_networks[index];
@@ -118,12 +145,14 @@ static esp_err_t get_scan_result(uint16_t index, wifi_prov_scan_result_t *result
     return ESP_OK;
 }
 
+/** 앱의 접속과 해제를 기록 */
 static void on_ble_event(void *, esp_event_base_t, int32_t id, void *) {
     s_client_connected = id == PROTOCOMM_TRANSPORT_BLE_CONNECTED;
     ESP_LOGI(TAG, "app %s, free heap %lu bytes (minimum %lu)", s_client_connected ? "connected" : "disconnected",
              (unsigned long)esp_get_free_heap_size(), (unsigned long)esp_get_minimum_free_heap_size());
 }
 
+/** 블루투스를 끄고 메모리를 돌려줌. 블루투스가 없으면 Wi-Fi 절전도 필요 없으므로 꺼서 지연을 줄임 */
 static void stop() {
     if (protocomm_ble_stop(s_protocomm) != ESP_OK) {
         ESP_LOGE(TAG, "can not stop Bluetooth");
@@ -135,6 +164,11 @@ static void stop() {
     ESP_LOGI(TAG, "Bluetooth off, not used for %d minutes", CONFIG_APP_BLE_TIMEOUT_MIN);
 }
 
+/**
+ * @brief 결과를 저장하고, 사용하지 않으면 블루투스를 끄는 태스크
+ *
+ * 0.2초마다 확인합니다. 앱이 접속해 있거나 연결을 시도하는 동안에는 끄는 시간을 계속 미룹니다.
+ */
 static void supervisor_task(void *) {
     int64_t deadline = esp_timer_get_time() + TIMEOUT_US;
     while (true) {
@@ -155,6 +189,12 @@ static void supervisor_task(void *) {
     }
 }
 
+/**
+ * @brief 블루투스 서비스와 엔드포인트를 등록
+ *
+ * 서비스 UUID와 엔드포인트의 이름, 번호는 앱과 약속된 값이므로 바꾸면 안 됩니다.
+ * @param name 앱에 표시될 이름
+ */
 static esp_err_t start_service(const char *name) {
     static const protocomm_security1_params_t pop = {(const uint8_t *)CONFIG_APP_BLE_POP, sizeof(CONFIG_APP_BLE_POP) - 1};
     static wifi_prov_config_handlers_t config_handlers = {get_status, set_router, apply_router, nullptr};
@@ -192,8 +232,8 @@ static esp_err_t start_service(const char *name) {
 namespace ble_provisioning {
 
 esp_err_t begin() {
-    // Same name as the SoftAP. The app only lists names that start with PROV_ until
-    // the prefix is changed in its settings.
+    // SoftAP와 같은 이름. 앱은 처음에 PROV_로 시작하는 이름만 보여 주므로
+    // 앱 설정에서 접두사를 바꿔야 목록에 나타남
     const char *name = wifi::device_name();
 
     ESP_RETURN_ON_ERROR(esp_event_handler_register(PROTOCOMM_TRANSPORT_BLE_EVENT, ESP_EVENT_ANY_ID, on_ble_event, nullptr),
