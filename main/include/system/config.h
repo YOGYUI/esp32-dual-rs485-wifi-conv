@@ -72,6 +72,7 @@ struct AppConfig {
     char sta_ssid[33];  ///< 연결할 공유기. 비어 있으면 아직 설정되지 않은 상태
     char sta_password[65];  ///< 공유기 비밀번호, 또는 16진수 64자의 키
     char ap_password[64];  ///< SoftAP 비밀번호. 비어 있으면 암호 없음
+    bool ap_always;        ///< true: 공유기에 연결되어 있어도 SoftAP를 켜 둠, false: 연결되지 않았을 때만 켬
     char host_name[33];    ///< Host Name. 비어 있으면 기기 이름을 사용
     char ntp_server[64];   ///< NTP 서버. 비어 있으면 사용하지 않음
     int16_t utc_offset;    ///< 표시용 시간대 (분). 보드의 시계는 항상 UTC

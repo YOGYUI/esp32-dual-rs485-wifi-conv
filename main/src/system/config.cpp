@@ -5,7 +5,7 @@
  * 값마다 NVS 키를 하나씩 사용합니다. 새 설정을 추가해도 이미 저장된 설정은 그대로 남고, 없는 키는 기본값이 됩니다.
  * 키 이름은 15자를 넘을 수 없고, 이름을 바꾸면 저장된 값을 잃습니다.
  *
- * 공통 키: sta_ssid, sta_pass, ap_pass, host_name, ntp_server, utc_offset, ip_filter, ip_ranges
+ * 공통 키: sta_ssid, sta_pass, ap_pass, ap_always, host_name, ntp_server, utc_offset, ip_filter, ip_ranges
  * 채널 키: ch1_ 또는 ch2_ + baud, data, parity, stop, port, clients, full, alive, timeout, buffer, gap, flow, proto
  */
 #include "system/config.h"
@@ -122,6 +122,10 @@ AppConfig load() {
         strcpy(cfg.ap_password, fallback.ap_password);
     }
 
+    uint8_t always = cfg.ap_always;
+    nvs_get_u8(nvs, "ap_always", &always);
+    cfg.ap_always = always != 0;
+
     size = sizeof(cfg.host_name);
     if (nvs_get_str(nvs, "host_name", cfg.host_name, &size) != ESP_OK || !is_valid_host_name(cfg.host_name)) {
         cfg.host_name[0] = '\0';
@@ -202,6 +206,7 @@ static esp_err_t write_all(nvs_handle_t nvs, const AppConfig &cfg) {
     } else if ((err = nvs_set_str(nvs, "ap_pass", cfg.ap_password)) != ESP_OK) {
         return err;
     }
+    if ((err = nvs_set_u8(nvs, "ap_always", cfg.ap_always)) != ESP_OK) return err;
     if ((err = nvs_set_str(nvs, "host_name", cfg.host_name)) != ESP_OK) return err;
     if ((err = nvs_set_str(nvs, "ntp_server", cfg.ntp_server)) != ESP_OK) return err;
     if ((err = nvs_set_i16(nvs, "utc_offset", cfg.utc_offset)) != ESP_OK) return err;

@@ -4,7 +4,7 @@
  *
  * - 공유기가 설정되어 있으면 연결하고, 끊기면 계속 다시 시도합니다.
  * - 공유기가 설정되지 않았거나 연속으로 연결하지 못하면 SoftAP를 켜 설정 페이지에 접속할 수 있게 합니다.
- * - 공유기에 연결되면 SoftAP를 끕니다.
+ * - 공유기에 연결되면 SoftAP를 끕니다. "항상 켜기"로 설정하면 끄지 않습니다.
  */
 #pragma once
 
@@ -55,6 +55,14 @@ struct Status {
 Status status();
 /** @brief 공유기와 연결을 끊고 다시 연결. IP 주소도 다시 받음 */
 void reconnect();
+
+/**
+ * @brief SoftAP를 항상 켤지 바꾸고 바로 적용
+ *
+ * 끄면 SoftAP에 접속한 기기는 연결이 끊어지므로, 웹 응답을 보낸 뒤에 호출해야 합니다.
+ * @param always true: 계속 켜 둠, false: 공유기에 연결되지 않았을 때만 켬
+ */
+void set_ap_always(bool always);
 
 /** 검색된 Wi-Fi 하나 */
 struct Network {

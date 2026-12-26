@@ -235,7 +235,9 @@ progress { width:100%; margin-top:12px; accent-color:var(--main); }
       </section>
       <section>
         <h2>SoftAP</h2>
-        <p class="sub">공유기에 연결되지 않았을 때 켜지는 컨버터의 Wi-Fi입니다.</p>
+        <p class="sub">컨버터의 Wi-Fi입니다. 여기에 연결해 http://192.168.4.1 로 접속할 수 있습니다.</p>
+        <label style="margin-top:12px">동작<select id="ap-always"><option value="">자동 (공유기에 연결되지 않았을 때만)<option value="1">항상 켜기</select></label>
+        <p class="sub hint" id="ap-hint"></p>
         <dl style="margin-top:8px"><dt>이름</dt><dd id="ap-name">-</dd></dl>
         <label style="margin-top:12px">새 비밀번호<input id="ap-password" type="password" minlength="8" maxlength="63" autocomplete="new-password" placeholder="바꿀 때만 입력하세요 (8자 이상)"></label>
         <label class="check"><input id="ap-show" type="checkbox">비밀번호 표시</label>
@@ -359,7 +361,14 @@ const EN = {
   "이름 (SSID)": "Name (SSID)",
   "비밀번호 표시": "Show password",
   "이름을 비우면 공유기에 연결하지 않고 SoftAP로만 동작합니다.": "Leave the name empty to use only the SoftAP, without a router.",
-  "공유기에 연결되지 않았을 때 켜지는 컨버터의 Wi-Fi입니다.": "The converter's own Wi-Fi, turned on while there is no router connection.",
+  "컨버터의 Wi-Fi입니다. 여기에 연결해 http://192.168.4.1 로 접속할 수 있습니다.": "The converter's own Wi-Fi. Connect to it and open http://192.168.4.1",
+  "동작": "Operation",
+  "자동 (공유기에 연결되지 않았을 때만)": "Automatic (only without a router connection)",
+  "항상 켜기": "Always on",
+  "가까이에서 Wi-Fi가 계속 보입니다. SoftAP 비밀번호와 관리자 비밀번호를 처음 값에서 바꿔 두세요.": "The Wi-Fi is always visible nearby. Change the initial SoftAP and administrator passwords.",
+  "공유기에 연결되면 꺼지고, 연결하지 못하면 다시 켜집니다.": "Turned off once connected to the router, and on again when the connection fails.",
+  "켜짐 (http://192.168.4.1)": "on (http://192.168.4.1)",
+  "꺼짐": "off",
   "이름": "Name",
   "바꿀 때만 입력하세요 (8자 이상)": "Only to change it (at least 8 characters)",
   "저장": "Save",
@@ -846,6 +855,7 @@ function showStatus() {
   const rows = [
     [t('Wi-Fi 상태'), wifi],
     ...(info.connected ? [[t('신호 세기'), `${info.rssi} dBm (${t('채널 {0}', info.wifi_channel)})`]] : []),
+    ['SoftAP', info.ap_active ? t('켜짐 (http://192.168.4.1)') : t('꺼짐')],
     [t('MAC 주소'), info.mac],
     [t('IP 주소'), info.ip || '-'],
     [t('서브넷 마스크'), info.netmask || '-'],
@@ -1324,6 +1334,8 @@ function fillNetwork() {
   $('ssid').value = saved.wifi.ssid;
   $('password').value = $('ap-password').value = '';
   servers.forEach((node, i) => SERVER_FIELDS.forEach(name => inputOf(node, name).value = saved.channels[i][name]));
+  $('ap-always').value = saved.ap.always ? '1' : '';
+  $('ap-always').onchange();
   $('host-name').value = saved.device.host_name;
   $('host-name').placeholder = info ? info.name : '';
   $('access-enabled').checked = saved.access.enabled;
@@ -1384,14 +1396,17 @@ $('scan').onclick = async () => {
 };
 
 $('ssid').oninput = passwordHint;
+$('ap-always').onchange = () => $('ap-hint').textContent = $('ap-always').value
+  ? t('가까이에서 Wi-Fi가 계속 보입니다. SoftAP 비밀번호와 관리자 비밀번호를 처음 값에서 바꿔 두세요.')
+  : t('공유기에 연결되면 꺼지고, 연결하지 못하면 다시 켜집니다.');
 $('ap-show').onchange = () => $('ap-password').type = $('ap-show').checked ? 'text' : 'password';
 $('show').onchange = () => $('password').type = $('show').checked ? 'text' : 'password';
 onSubmit($('network-form'), form => {
   const wifi = { ssid: $('ssid').value };
   if ($('password').value) wifi.password = $('password').value;
   const body = { wifi, device: { host_name: $('host-name').value }, channels: servers.map(node => readFields(node, SERVER_FIELDS)),
-    access: { enabled: $('access-enabled').checked, allowed: accessList() } };
-  if ($('ap-password').value) body.ap = { password: $('ap-password').value };
+    access: { enabled: $('access-enabled').checked, allowed: accessList() }, ap: { always: !!$('ap-always').value } };
+  if ($('ap-password').value) body.ap.password = $('ap-password').value;
   return saveConfig(form, body, fillNetwork);
 });
 

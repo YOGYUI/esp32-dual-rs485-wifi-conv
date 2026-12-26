@@ -89,7 +89,7 @@ class Converter:
     def defaults(self):
         """모든 설정과 계정을 기본값으로 되돌림. config.cpp의 defaults()와 같은 값"""
         self.wifi = {"ssid": "", "password": ""}
-        self.ap_password = "yogyui1234"
+        self.ap_password, self.ap_always = "yogyui1234", False
         self.channels = [
             {"baudrate": 9600, "data_bits": 8, "parity": "none", "stop_bits": 1, "buffer_size": 512, "gap_time": 0,
              "flow_control": "half", "protocol": "none", "tcp_port": port, "max_clients": 3, "when_full": "reject",
@@ -127,6 +127,7 @@ class Converter:
         """GET /api/config의 응답"""
         return {
             "device": {"host_name": self.host_name},
+            "ap": {"always": self.ap_always},
             "time": self.time,
             "access": self.access,
             "wifi": {"ssid": self.wifi["ssid"], "has_password": bool(self.wifi["password"])},
@@ -139,7 +140,8 @@ class Converter:
         self.check_password(self.user, body.get("current_password", ""))
         config = self.config()
         config["wifi"]["password"] = self.wifi["password"]
-        return config | {"ap": {"password": self.ap_password}}
+        config["ap"]["password"] = self.ap_password
+        return config
 
     def status(self):
         """GET /api/status의 응답. CH1은 통신 중, CH2는 통신이 없는 것처럼 만듦"""
@@ -162,7 +164,7 @@ class Converter:
             "time": int(time.time()) if connected and self.time["ntp_server"] else 0,
             "time_age": int(uptime) if connected and self.time["ntp_server"] else -1,
             "heap_free": 146000 + random.randrange(500), "heap_min": 120320, "heap_total": 320000,
-            "ap_active": not connected, "connected": connected,
+            "ap_active": not connected or self.ap_always, "connected": connected,
             "ip": "192.168.0.50" if connected else "192.168.4.1", "netmask": "255.255.255.0",
             "gateway": "192.168.0.1" if connected else "", "dns": "192.168.0.1" if connected else "",
             "channels": [
@@ -227,9 +229,12 @@ class Converter:
             if not isinstance(password, str) or (password and not 8 <= len(password.encode()) <= 63 and not raw_key):
                 raise Error("password")
             wifi = {"ssid": new["ssid"], "password": password}
-        ap_password = self.ap_password
+        ap_password, ap_always = self.ap_password, self.ap_always
         if "ap" in body:
-            ap_password = body["ap"].get("password") if isinstance(body["ap"], dict) else None
+            if not isinstance(body["ap"], dict) or not isinstance(body["ap"].get("always", False), bool):
+                raise Error("ap")
+            ap_always = body["ap"].get("always", ap_always)
+            ap_password = body["ap"].get("password", ap_password)
             if not isinstance(ap_password, str) or not 8 <= len(ap_password.encode()) <= 63:
                 raise Error("ap_password")
         host_name = self.host_name
@@ -257,6 +262,7 @@ class Converter:
         if channels[0]["tcp_port"] == channels[1]["tcp_port"]:
             raise Error("same_port")
         restart = (wifi, ap_password, host_name) != (self.wifi, self.ap_password, self.host_name)
+        self.ap_always = ap_always
         self.wifi, self.channels, self.ap_password, self.time = wifi, channels, ap_password, clock
         self.access, self.host_name = access, host_name
         return self.restart() if restart else {"ok": True, "restart": False}

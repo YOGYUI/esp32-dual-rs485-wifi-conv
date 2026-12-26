@@ -84,13 +84,20 @@ static const char *wifi_from_json(const cJSON *json, AppConfig &cfg) {
     return nullptr;
 }
 
-/** "ap": SoftAP의 비밀번호 */
+/** "ap": SoftAP의 비밀번호와 항상 켜기. 각각 생략할 수 있음 */
 static const char *ap_from_json(const cJSON *json, AppConfig &cfg) {
-    const char *password = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(json, "password"));
-    if (!password) return "ap_password";
-    const size_t len = strlen(password);
+    if (!cJSON_IsObject(json)) return "ap";
+    const cJSON *always = cJSON_GetObjectItemCaseSensitive(json, "always");
+    if (always) {
+        if (!cJSON_IsBool(always)) return "ap";
+        cfg.ap_always = cJSON_IsTrue(always);
+    }
+    const cJSON *password = cJSON_GetObjectItemCaseSensitive(json, "password");
+    if (!password) return nullptr;
+    if (!cJSON_IsString(password)) return "ap_password";
+    const size_t len = strlen(password->valuestring);
     if (len < 8 || len >= sizeof(cfg.ap_password)) return "ap_password";  // WPA2의 제한
-    strcpy(cfg.ap_password, password);
+    strcpy(cfg.ap_password, password->valuestring);
     return nullptr;
 }
 
@@ -163,9 +170,11 @@ cJSON *to_json(const AppConfig &cfg, bool passwords) {
     cJSON *wifi = cJSON_AddObjectToObject(root, "wifi");
     cJSON_AddStringToObject(wifi, "ssid", cfg.sta_ssid);
     cJSON_AddBoolToObject(wifi, "has_password", cfg.sta_password[0] != '\0');
+    cJSON *ap = cJSON_AddObjectToObject(root, "ap");
+    cJSON_AddBoolToObject(ap, "always", cfg.ap_always);
     if (passwords) {
         cJSON_AddStringToObject(wifi, "password", cfg.sta_password);
-        cJSON_AddStringToObject(cJSON_AddObjectToObject(root, "ap"), "password", cfg.ap_password);
+        cJSON_AddStringToObject(ap, "password", cfg.ap_password);
     }
     cJSON_AddStringToObject(cJSON_AddObjectToObject(root, "device"), "host_name", cfg.host_name);
     cJSON *time = cJSON_AddObjectToObject(root, "time");

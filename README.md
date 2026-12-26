@@ -51,7 +51,7 @@ Settings page
 2. Log in with `admin` / `admin` and change the password in the system settings
 3. Set the router, SoftAP password and TCP ports (network settings) and RS485 (serial settings). Only Wi-Fi, SoftAP
    and host name changes restart the board, everything else is applied at once.
-4. Once connected to the router the SoftAP is turned off. Open `http://YOG-RS485-XXXXXX.local`,
+4. Once connected to the router the SoftAP is turned off, unless it is set to always on in the network settings. Open `http://YOG-RS485-XXXXXX.local`,
    or the host name set in the network settings
 
 The page uses HTTP without encryption: use it only in a trusted network. The TCP ports have no login,

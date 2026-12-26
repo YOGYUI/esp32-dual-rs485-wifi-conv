@@ -56,6 +56,8 @@ static std::atomic<bool> s_associated{false};  ///< 공유기와 연결됨 (IP�
 static std::atomic<bool> s_connected{false};   ///< IP 주소까지 받음
 static std::atomic<bool> s_scanning{false};    ///< 검색 중
 static std::atomic<bool> s_ap_active{false};   ///< SoftAP가 켜져 있음
+static std::atomic<bool> s_ap_always{false};   ///< 공유기에 연결되어도 SoftAP를 끄지 않음
+static std::mutex s_ap_mutex;                 ///< SoftAP를 켜고 끄는 일이 겹치지 않게 함 (이벤트 태스크와 웹 설정)
 static std::atomic<int> s_ap_clients{0};       ///< SoftAP에 접속한 기기 수
 static std::atomic<int> s_failures{0};         ///< 연속 실패 횟수
 static std::atomic<wifi::Attempt> s_attempt{wifi::Attempt::None};
@@ -90,6 +92,7 @@ static void on_timer(void *) {
 
 /** @brief SoftAP를 켜거나 끔. 이미 그 상태이면 아무 일도 하지 않음 */
 static void set_ap(bool enable) {
+    std::lock_guard<std::mutex> lock(s_ap_mutex);
     if (enable == s_ap_active) return;
     esp_err_t err = esp_wifi_set_mode(enable ? WIFI_MODE_APSTA : WIFI_MODE_STA);
     if (err != ESP_OK) {
@@ -102,9 +105,15 @@ static void set_ap(bool enable) {
     event_log::add(enable ? Event::ApStarted : Event::ApStopped);
 }
 
-/** 상황에 맞는 시간 뒤에 다시 연결하도록 예약 */
+/**
+ * @brief 상황에 맞는 시간 뒤에 다시 연결하도록 예약
+ *
+ * SoftAP가 켜져 있으면 설정할 시간을 주려고 천천히 시도합니다. 항상 켜기에서는 SoftAP가 켜져 있어도 잠깐 끊긴 것일 수
+ * 있으므로, 연속 실패가 많아지기 전까지는 빨리 시도합니다.
+ */
 static void start_retry_timer() {
-    start_timer(!s_ap_active ? RETRY_MS : s_ap_clients > 0 ? RETRY_AP_IN_USE_MS : RETRY_AP_MS);
+    const bool quick = !s_ap_active || s_failures < FAILURES_BEFORE_AP;
+    start_timer(quick ? RETRY_MS : s_ap_clients > 0 ? RETRY_AP_IN_USE_MS : RETRY_AP_MS);
 }
 
 /**
@@ -133,7 +142,8 @@ static void on_disconnected(const wifi_event_sta_disconnected_t *event) {
         return;
     }
     if (s_failures >= FAILURES_BEFORE_AP) set_ap(true);
-    led::set_status(s_ap_active ? LedStatus::AccessPoint : LedStatus::Connecting);
+    // 항상 켜기에서도 연속으로 실패하기 전까지는 연결 중으로 표시
+    led::set_status(s_failures >= FAILURES_BEFORE_AP ? LedStatus::AccessPoint : LedStatus::Connecting);
     start_retry_timer();
 }
 
@@ -175,7 +185,7 @@ static void on_ip_event(void *, esp_event_base_t, int32_t id, void *data) {
         wifi_ap_record_t ap = {};
         esp_wifi_sta_get_ap_info(&ap);  // 실패하면 신호 세기는 0
         event_log::add(Event::WifiConnected, abs(ap.rssi), ntohl(ip.addr));
-        set_ap(false);
+        if (!s_ap_always) set_ap(false);
         led::set_status(LedStatus::Connected);
     } else if (id == IP_EVENT_STA_LOST_IP && s_associated) {
         s_connected = false;
@@ -246,6 +256,8 @@ namespace wifi {
 esp_err_t begin(const AppConfig &app) {
     const bool provisioned = app.sta_ssid[0] != '\0';
     s_provisioned = provisioned;
+    s_ap_always = app.ap_always;
+    const bool ap_on = !provisioned || app.ap_always;
     make_names(app.host_name);
 
     ESP_ERROR_CHECK(esp_netif_init());
@@ -273,9 +285,9 @@ esp_err_t begin(const AppConfig &app) {
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap));
     if (provisioned) {
         ESP_ERROR_CHECK(set_router(app.sta_ssid, app.sta_password));
-        ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+        if (!ap_on) ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     }
-    s_ap_active = !provisioned;
+    s_ap_active = ap_on;
 
     ESP_ERROR_CHECK(esp_wifi_start());
     // 연결하기 전의 검색 시간을 줄임. 기본값은 5GHz 채널마다 360ms
@@ -290,6 +302,7 @@ esp_err_t begin(const AppConfig &app) {
     if (provisioned) {
         ESP_LOGI(TAG, "connecting to %s", app.sta_ssid);
         led::set_status(LedStatus::Connecting);
+        if (ap_on) event_log::add(Event::ApStarted);
         return esp_wifi_connect();
     }
     ESP_LOGI(TAG, "no router configured, SoftAP %s", s_device_name);
@@ -328,6 +341,16 @@ Status status() {
         st.channel = ap.primary;
     }
     return st;
+}
+
+/** 연결되지 않은 동안에는 끄지 않음. 끄면 설정할 방법이 없어지기 때문이며, 연결되면 on_ip_event()가 끔 */
+void set_ap_always(bool always) {
+    s_ap_always = always;
+    if (always) {
+        set_ap(true);
+    } else if (s_connected) {
+        set_ap(false);
+    }
 }
 
 void reconnect() {

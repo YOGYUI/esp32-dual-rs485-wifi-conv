@@ -403,6 +403,17 @@ static void reconnect_task(void *) {
 }
 
 /**
+ * @brief 0.5초 뒤에 저장된 SoftAP 설정을 적용하는 태스크
+ *
+ * SoftAP로 접속해 끄는 경우에도 응답이 도착하도록 분리했습니다. 저장된 값을 다시 읽으므로 연달아 바꿔도 마지막 값이 적용됩니다.
+ */
+static void ap_mode_task(void *) {
+    vTaskDelay(pdMS_TO_TICKS(500));
+    wifi::set_ap_always(config::load().ap_always);
+    vTaskDelete(nullptr);
+}
+
+/**
  * @brief 성공 응답을 보내고 필요하면 보드를 다시 시작
  * @param req     요청
  * @param restart true이면 다시 시작. 페이지는 이 값을 보고 기다릴지 정함
@@ -435,6 +446,7 @@ static bool same_tcp(const ChannelConfig &a, const ChannelConfig &b) {
  * @brief 저장한 설정을 실행 중인 기능에 적용. 바뀐 부분만 다시 시작함
  *
  * - 공유기, SoftAP 비밀번호, Host Name: 보드 전체를 다시 시작해야 함
+ * - SoftAP 항상 켜기: 응답을 보낸 뒤 바로 적용
  * - NTP 서버: 동기화만 다시 시작
  * - 허용 IP: 바로 적용
  * - 채널 설정: 그 채널의 UART 또는 TCP만 다시 시작
@@ -447,6 +459,7 @@ static bool apply_config(const AppConfig &old, const AppConfig &cfg) {
         strcmp(old.ap_password, cfg.ap_password) != 0 || strcmp(old.host_name, cfg.host_name) != 0) {
         return true;
     }
+    if (old.ap_always != cfg.ap_always) xTaskCreate(ap_mode_task, "ap_mode", 3072, nullptr, 5, nullptr);
     if (strcmp(old.ntp_server, cfg.ntp_server) != 0) time_sync::begin(cfg.ntp_server);
     for (int i = 0; i < RS485_CHANNEL_COUNT; i++) {
         const ChannelConfig &a = old.channel[i], &b = cfg.channel[i];
