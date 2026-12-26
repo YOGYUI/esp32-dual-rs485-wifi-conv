@@ -1,0 +1,55 @@
+menu "RS485 WiFi Converter"
+
+    config APP_BUTTON_HOLD_MS
+        int "Factory reset hold time (ms)"
+        range 1000 30000
+        default 5000
+
+    config APP_AP_SSID_PREFIX
+        string "SoftAP SSID prefix"
+        default "YOG-RS485-"
+        help
+            The last 3 bytes of the MAC address are appended.
+
+    config APP_AP_PASSWORD
+        string "SoftAP password (8 to 63 characters, empty: open network)"
+        default "yogyui1234"
+
+    config APP_BLE_POP
+        string "Bluetooth provisioning code (proof of possession)"
+        default "yogyui"
+
+    config APP_BLE_TIMEOUT_MIN
+        int "Turn off Bluetooth when unused for (minutes)"
+        range 1 1440
+        default 10
+        help
+            Bluetooth runs only while no router is configured. It starts again
+            after a restart.
+
+    config APP_DEFAULT_STA_SSID
+        string "Default router SSID (empty: start SoftAP)"
+        default ""
+        help
+            For development. Used only while nothing is stored in NVS.
+
+    config APP_DEFAULT_STA_PASSWORD
+        string "Default router password"
+        default ""
+
+    config APP_CH1_DEFAULT_PORT
+        int "Channel 1 default TCP port"
+        range 1 65535
+        default 8081
+
+    config APP_CH2_DEFAULT_PORT
+        int "Channel 2 default TCP port"
+        range 1 65535
+        default 8082
+
+    config APP_DEFAULT_BAUDRATE
+        int "Default RS485 baud rate"
+        range 300 5000000
+        default 9600
+
+endmenu

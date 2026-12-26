@@ -1,30 +1,41 @@
-set(PRIV_INCLUDE_DIRS_LIST
-     "${CMAKE_CURRENT_LIST_DIR}/include"
-     "${CMAKE_CURRENT_LIST_DIR}/include/peripheral"
-     "${CMAKE_CURRENT_LIST_DIR}/include/network"
-     "${CMAKE_CURRENT_LIST_DIR}/include/system"
-)
-
-set(SRC_DIRS_LIST
-     "${CMAKE_CURRENT_LIST_DIR}"
-     "${CMAKE_CURRENT_LIST_DIR}/src/network"
-     "${CMAKE_CURRENT_LIST_DIR}/src/peripheral"
-     "${CMAKE_CURRENT_LIST_DIR}/src/system"
-)
-
-set(EXCLUDE_SRCS_LIST "")
-set(PRIV_REQUIRES_LIST "")
-list(APPEND PRIV_REQUIRES_LIST  
-     esp_http_server
-     json
-     spiffs
-)
-
 idf_component_register(
-     PRIV_INCLUDE_DIRS   ${PRIV_INCLUDE_DIRS_LIST}
-     SRC_DIRS            ${SRC_DIRS_LIST}
-     EXCLUDE_SRCS        ${EXCLUDE_SRCS_LIST}
-     PRIV_REQUIRES       ${PRIV_REQUIRES_LIST}
+     SRCS
+          "main.cpp"
+          "src/network/ble_provisioning.cpp"
+          "src/network/ip_filter.cpp"
+          "src/network/modbus.cpp"
+          "src/network/session.cpp"
+          "src/network/settings_json.cpp"
+          "src/network/tcp_bridge.cpp"
+          "src/network/time_sync.cpp"
+          "src/network/web_server.cpp"
+          "src/network/wifi.cpp"
+          "src/peripheral/button.cpp"
+          "src/peripheral/led.cpp"
+          "src/peripheral/rs485.cpp"
+          "src/system/account.cpp"
+          "src/system/config.cpp"
+          "src/system/event_log.cpp"
+          "src/system/ota.cpp"
+     INCLUDE_DIRS
+          "include"
+     EMBED_FILES
+          "web/index.html"
+     PRIV_REQUIRES
+          esp_driver_gpio
+          esp_driver_uart
+          app_update
+          bootloader_support
+          esp_app_format
+          esp_event
+          esp_http_server
+          esp_netif
+          esp_timer
+          esp_wifi
+          json
+          mbedtls
+          mdns
+          nvs_flash
+          protocomm
+          wifi_provisioning
 )
-
-set_property(TARGET ${COMPONENT_LIB} PROPERTY CXX_STANDARD 14)

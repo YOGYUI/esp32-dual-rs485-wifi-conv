@@ -1,19 +1,18 @@
-#! /usr/sh
 # prepare_sdk.sh
 # author: seung hee, lee
 # purpose: prepare sdk environment (idf.py)
+# usage: source scripts/prepare_sdk.sh
 
-cur_path=${PWD}
-if [[ "$OSTYPE" == "darwin"* ]]; then
-    project_path=$(dirname $(dirname $(realpath $0)))
-else 
-    project_path=$(dirname $(dirname $(realpath $BASH_SOURCE)))
+if [ -n "${BASH_SOURCE[0]}" ]; then
+    _script_path="${BASH_SOURCE[0]}"
+else
+    _script_path="$0"  # zsh
 fi
+_project_path="$(cd "$(dirname "${_script_path}")/.." && pwd)"
 
-sdk_path=~/tools  # change to your own sdk path
-esp_idf_path=${sdk_path}/esp-idf
-
-source ${esp_idf_path}/export.sh
+# ignore any other esp-idf environment activated in the current shell
+unset IDF_PATH IDF_PYTHON_ENV_PATH
 export IDF_CCACHE_ENABLE=1
+source "${_project_path}/esp-idf/export.sh"
 
-cd ${cur_path}
+unset _script_path _project_path
