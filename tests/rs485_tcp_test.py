@@ -187,15 +187,26 @@ TESTS = [
 ]
 
 
+def read_config(host, user, password):
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
+    login = json.dumps({"user": user, "password": password}).encode()
+    opener.open(urllib.request.Request(f"http://{host}/api/login", login, {"Content-Type": "application/json"}), timeout=5)
+    with opener.open(f"http://{host}/api/config", timeout=5) as response:
+        return json.load(response)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--host", default="192.168.4.1")
     parser.add_argument("--ch1", default="/dev/ttyUSB0")
     parser.add_argument("--ch2", default="/dev/ttyUSB1")
+    parser.add_argument("--user", default="admin", help="login of the settings page")
+    parser.add_argument("--password", default="admin")
     args = parser.parse_args()
 
-    with urllib.request.urlopen(f"http://{args.host}/api/config", timeout=5) as response:
-        config = json.load(response)["channels"]
+    config = read_config(args.host, args.user, args.password)["channels"]
+    if any(cfg["protocol"] != "none" for cfg in config):
+        sys.exit("This test needs the protocol None on both channels")
     channels = [Channel(i + 1, args.host, device, config[i]) for i, device in enumerate((args.ch1, args.ch2))]
     time.sleep(0.5)
 

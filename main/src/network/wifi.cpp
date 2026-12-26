@@ -41,6 +41,8 @@ static std::atomic<int> s_ap_clients{0};
 static std::atomic<int> s_failures{0};
 static std::atomic<wifi::Attempt> s_attempt{wifi::Attempt::None};
 static esp_netif_t *s_sta_netif;
+static esp_netif_t *s_ap_netif;
+static bool s_provisioned;
 static char s_device_name[33];
 static char s_host_name[33];
 static std::mutex s_networks_mutex;
@@ -158,18 +160,18 @@ static void start_mdns() {
     if (err != ESP_OK) ESP_LOGE(TAG, "mDNS (%s)", esp_err_to_name(err));
 }
 
-static wifi_config_t make_ap_config() {
+static wifi_config_t make_ap_config(const char *password) {
     wifi_config_t cfg = {};
     cfg.ap.ssid_len = strlen(s_device_name);
     memcpy(cfg.ap.ssid, s_device_name, cfg.ap.ssid_len);
     cfg.ap.channel = 1;
     cfg.ap.max_connection = 4;
 
-    constexpr size_t password_len = sizeof(CONFIG_APP_AP_PASSWORD) - 1;
-    static_assert(password_len == 0 || (password_len >= 8 && password_len <= 63),
+    constexpr size_t default_len = sizeof(CONFIG_APP_AP_PASSWORD) - 1;
+    static_assert(default_len == 0 || (default_len >= 8 && default_len <= 63),
                   "SoftAP password must be empty or 8 to 63 characters");
-    strlcpy((char *)cfg.ap.password, CONFIG_APP_AP_PASSWORD, sizeof(cfg.ap.password));
-    cfg.ap.authmode = password_len ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    strlcpy((char *)cfg.ap.password, password, sizeof(cfg.ap.password));
+    cfg.ap.authmode = password[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
     return cfg;
 }
 
@@ -188,13 +190,14 @@ namespace wifi {
 
 esp_err_t begin(const AppConfig &app) {
     const bool provisioned = app.sta_ssid[0] != '\0';
+    s_provisioned = provisioned;
     make_names();
 
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     s_sta_netif = esp_netif_create_default_wifi_sta();
     ESP_ERROR_CHECK(esp_netif_set_hostname(s_sta_netif, s_host_name));
-    esp_netif_create_default_wifi_ap();
+    s_ap_netif = esp_netif_create_default_wifi_ap();
 
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&init));
@@ -211,7 +214,7 @@ esp_err_t begin(const AppConfig &app) {
 
     // Configure both interfaces first, so that the SoftAP never runs with driver defaults
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
-    wifi_config_t ap = make_ap_config();
+    wifi_config_t ap = make_ap_config(app.ap_password);
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap));
     if (provisioned) {
         ESP_ERROR_CHECK(set_router(app.sta_ssid, app.sta_password));
@@ -247,17 +250,37 @@ Status status() {
     Status st = {};
     st.ap_active = s_ap_active;
     st.connected = s_connected;
+    if (!st.connected && !st.ap_active) return st;
+
+    esp_netif_t *netif = st.connected ? s_sta_netif : s_ap_netif;
+    esp_netif_ip_info_t ip = {};
+    esp_netif_get_ip_info(netif, &ip);
+    esp_ip4addr_ntoa(&ip.ip, st.ip, sizeof(st.ip));
+    esp_ip4addr_ntoa(&ip.netmask, st.netmask, sizeof(st.netmask));
     if (!st.connected) return st;
 
-    esp_netif_ip_info_t ip = {};
-    esp_netif_get_ip_info(s_sta_netif, &ip);
-    esp_ip4addr_ntoa(&ip.ip, st.ip, sizeof(st.ip));
+    esp_ip4addr_ntoa(&ip.gw, st.gateway, sizeof(st.gateway));
+    esp_netif_dns_info_t dns = {};
+    if (esp_netif_get_dns_info(netif, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK) {
+        esp_ip4addr_ntoa(&dns.ip.u_addr.ip4, st.dns, sizeof(st.dns));
+    }
     wifi_ap_record_t ap = {};
     if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
         strlcpy(st.ssid, (const char *)ap.ssid, sizeof(st.ssid));
         st.rssi = ap.rssi;
+        st.channel = ap.primary;
     }
     return st;
+}
+
+void reconnect() {
+    if (!s_provisioned) return;
+    ESP_LOGI(TAG, "reconnecting");
+    if (s_associated) {
+        esp_wifi_disconnect();  // continues in WIFI_EVENT_STA_DISCONNECTED
+    } else {
+        start_timer(1);
+    }
 }
 
 static void add_network(const wifi_ap_record_t &ap) {

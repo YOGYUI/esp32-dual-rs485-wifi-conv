@@ -20,11 +20,18 @@ const char *host_name();
 struct Status {
     bool connected;   // has an IP address from the router
     char ssid[33];    // router
-    char ip[16];
     int rssi;
+    uint8_t channel;
     bool ap_active;
+    // Of the router connection, or of the SoftAP while there is none
+    char ip[16];
+    char netmask[16];
+    char gateway[16];
+    char dns[16];
 };
 Status status();
+// Disconnect from the router and connect again. The addresses are requested again.
+void reconnect();
 
 struct Network {
     char ssid[33];

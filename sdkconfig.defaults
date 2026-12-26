@@ -15,8 +15,13 @@ CONFIG_RTC_CLK_SRC_INT_RC=y
 CONFIG_FREERTOS_HZ=1000
 CONFIG_COMPILER_OPTIMIZATION_SIZE=y
 
-# 2 listeners + 2 * 4 clients + web server (3 internal + 5 connections)
-CONFIG_LWIP_MAX_SOCKETS=20
+# 2 listeners + 2 * (8 clients + 1 to refuse) + web server (3 internal + 5 connections)
+CONFIG_LWIP_MAX_SOCKETS=28
+# The default of 16 locks out the settings page when all clients are connected
+CONFIG_LWIP_MAX_ACTIVE_TCP=28
+
+# Go back to the previous firmware when an update does not start
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
 # mDNS shell commands are not used and need the console component
 CONFIG_MDNS_ENABLE_CONSOLE_CLI=n

@@ -2,14 +2,19 @@ idf_component_register(
      SRCS
           "main.cpp"
           "src/network/ble_provisioning.cpp"
+          "src/network/modbus.cpp"
+          "src/network/session.cpp"
           "src/network/settings_json.cpp"
           "src/network/tcp_bridge.cpp"
+          "src/network/time_sync.cpp"
           "src/network/web_server.cpp"
           "src/network/wifi.cpp"
           "src/peripheral/button.cpp"
           "src/peripheral/led.cpp"
           "src/peripheral/rs485.cpp"
+          "src/system/account.cpp"
           "src/system/config.cpp"
+          "src/system/ota.cpp"
      INCLUDE_DIRS
           "include"
      EMBED_FILES
@@ -17,6 +22,8 @@ idf_component_register(
      PRIV_REQUIRES
           esp_driver_gpio
           esp_driver_uart
+          app_update
+          bootloader_support
           esp_app_format
           esp_event
           esp_http_server
@@ -24,6 +31,7 @@ idf_component_register(
           esp_timer
           esp_wifi
           json
+          mbedtls
           mdns
           nvs_flash
           protocomm

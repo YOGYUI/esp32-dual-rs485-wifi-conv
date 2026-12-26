@@ -7,6 +7,6 @@
 namespace web {
 
 // Settings page and API on port 80
-esp_err_t begin(const TcpBridge (&bridges)[RS485_CHANNEL_COUNT]);
+esp_err_t begin(TcpBridge (&bridges)[RS485_CHANNEL_COUNT]);
 
 }  // namespace web

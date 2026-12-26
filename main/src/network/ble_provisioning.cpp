@@ -192,11 +192,9 @@ static esp_err_t start_service(const char *name) {
 namespace ble_provisioning {
 
 esp_err_t begin() {
-    // The app lists names that start with PROV_
-    char name[24];
-    const char *device = wifi::device_name();
-    const size_t len = strlen(device);
-    snprintf(name, sizeof(name), "PROV_RS485_%.6s", device + (len > 6 ? len - 6 : 0));
+    // Same name as the SoftAP. The app only lists names that start with PROV_ until
+    // the prefix is changed in its settings.
+    const char *name = wifi::device_name();
 
     ESP_RETURN_ON_ERROR(esp_event_handler_register(PROTOCOMM_TRANSPORT_BLE_EVENT, ESP_EVENT_ANY_ID, on_ble_event, nullptr),
                         TAG, "event");
