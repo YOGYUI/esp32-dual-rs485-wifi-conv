@@ -72,7 +72,7 @@ class Converter:
         self.failures = 0
         self.locked_until = self.scan_end = self.offline_until = 0
         self.started = time.time()
-        self.version = "0.2.0"
+        self.version = "1.0.0"
         self.clear_log()
         now = int(time.time())
         phone, server = 0xC0A8000B, 0xC0A8000A

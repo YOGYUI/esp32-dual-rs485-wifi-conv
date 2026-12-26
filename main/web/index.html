@@ -244,7 +244,7 @@ progress { width:100%; margin-top:12px; accent-color:var(--main); }
       </section>
       <div class="columns" id="servers"></div>
       <section>
-        <h2>TCP 접속 제한</h2>
+        <h2>RS485 포트 접속 제한</h2>
         <label class="check"><input id="access-enabled" type="checkbox">허용된 IP에서만 접속 허용</label>
         <label style="margin-top:8px">허용 IP (한 줄에 하나씩, 최대 16개)<textarea id="access-list" rows="4" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="192.168.0.10&#10;192.168.0.0/24"></textarea></label>
         <button type="button" id="access-add">접속 중인 IP 추가</button>
@@ -469,7 +469,7 @@ const EN = {
   "누적 접속": "Accepted",
   "차단한 접속 (최대 수 초과)": "Refused (maximum reached)",
   "차단한 접속 (허용되지 않은 IP)": "Refused (address not allowed)",
-  "TCP 접속 제한": "TCP access",
+  "RS485 포트 접속 제한": "RS485 port access",
   "허용된 IP에서만 접속 허용": "Only accept connections from allowed IP addresses",
   "허용 IP (한 줄에 하나씩, 최대 16개)": "Allowed IP addresses (one per line, up to 16)",
   "접속 중인 IP 추가": "Add connected clients",
