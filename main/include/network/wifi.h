@@ -30,10 +30,18 @@ struct Network {
     char ssid[33];
     int rssi;
     bool secure;
+    uint8_t bssid[6];
+    uint8_t channel;
+    uint8_t auth;  // wifi_auth_mode_t
 };
 // Scan in the background, takes about 10 seconds. Does nothing if already running.
 void start_scan();
 // Networks found so far, strongest first. Returns true while scanning.
 bool scan_result(std::vector<Network> &networks);
+
+enum class Attempt { None, Connecting, Connected, AuthError, NotFound };
+// Try a router without storing it, while no router is configured
+esp_err_t try_router(const char *ssid, const char *password);
+Attempt attempt();
 
 }  // namespace wifi

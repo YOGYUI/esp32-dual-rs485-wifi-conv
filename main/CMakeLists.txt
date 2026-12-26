@@ -1,6 +1,7 @@
 idf_component_register(
      SRCS
           "main.cpp"
+          "src/network/ble_provisioning.cpp"
           "src/network/settings_json.cpp"
           "src/network/tcp_bridge.cpp"
           "src/network/web_server.cpp"
@@ -25,4 +26,6 @@ idf_component_register(
           json
           mdns
           nvs_flash
+          protocomm
+          wifi_provisioning
 )

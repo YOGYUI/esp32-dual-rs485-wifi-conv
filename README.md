@@ -46,6 +46,13 @@ Settings page
 
 The page has no login: anyone on the same network can change the settings.
 
+Bluetooth provisioning
+---
+While no router is configured, the router can also be set with Espressif's "ESP BLE Provisioning" app
+(Android, iOS). Select `PROV_RS485_XXXXXX` and enter the code `rs485conv`. The settings are stored and the
+board restarts only after the router accepted the connection. Bluetooth is turned off when unused for
+10 minutes and starts again after a restart.
+
 Hardware test
 ---
 Connect a USB-RS485 converter to each channel, join the board's network and run:

@@ -55,6 +55,8 @@ static esp_err_t get_status(httpd_req_t *req) {
     cJSON_AddStringToObject(json, "host", wifi::host_name());
     cJSON_AddStringToObject(json, "version", esp_app_get_description()->version);
     cJSON_AddNumberToObject(json, "uptime", (double)(esp_timer_get_time() / 1000000));
+    cJSON_AddNumberToObject(json, "heap_free", esp_get_free_heap_size());
+    cJSON_AddNumberToObject(json, "heap_min", esp_get_minimum_free_heap_size());
     cJSON_AddBoolToObject(json, "ap_active", st.ap_active);
     cJSON_AddBoolToObject(json, "connected", st.connected);
     if (st.connected) {

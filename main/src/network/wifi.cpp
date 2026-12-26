@@ -21,6 +21,7 @@
 static const char *TAG = "wifi";
 
 static constexpr int FAILURES_BEFORE_AP = 5;
+static constexpr int FAILURES_OF_ATTEMPT = 2;
 static constexpr uint32_t RETRY_MS = 2000;
 static constexpr uint32_t RETRY_AP_MS = 15000;
 // Connecting interrupts the SoftAP for seconds, leave time to change the settings
@@ -36,14 +37,14 @@ static std::atomic<bool> s_associated{false};
 static std::atomic<bool> s_connected{false};
 static std::atomic<bool> s_scanning{false};
 static std::atomic<bool> s_ap_active{false};
+static std::atomic<int> s_ap_clients{0};
+static std::atomic<int> s_failures{0};
+static std::atomic<wifi::Attempt> s_attempt{wifi::Attempt::None};
 static esp_netif_t *s_sta_netif;
 static char s_device_name[33];
 static char s_host_name[33];
 static std::mutex s_networks_mutex;
 static std::vector<wifi::Network> s_networks;
-// Below are used by the event task only
-static int s_failures = 0;
-static int s_ap_clients = 0;
 
 static void start_timer(uint32_t ms) {
     esp_timer_stop(s_timer);
@@ -79,10 +80,28 @@ static void on_disconnected(const wifi_event_sta_disconnected_t *event) {
     s_associated = false;
     s_connected = false;
     s_failures++;
-    ESP_LOGW(TAG, "disconnected (reason %d, failures %d)", event->reason, s_failures);
+    ESP_LOGW(TAG, "disconnected (reason %d, failures %d)", event->reason, s_failures.load());
+    if (s_attempt == wifi::Attempt::Connecting) {
+        if (s_failures < FAILURES_OF_ATTEMPT) {
+            start_timer(RETRY_MS);
+            return;
+        }
+        const bool not_found = event->reason == WIFI_REASON_NO_AP_FOUND ||
+                               event->reason == WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY ||
+                               event->reason == WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD ||
+                               event->reason == WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD;
+        s_failures = 0;
+        s_attempt = not_found ? wifi::Attempt::NotFound : wifi::Attempt::AuthError;
+        return;
+    }
     if (s_failures >= FAILURES_BEFORE_AP) set_ap(true);
     led::set_status(s_ap_active ? LedStatus::AccessPoint : LedStatus::Connecting);
     start_retry_timer();
+}
+
+// Someone joined or left the SoftAP while waiting for the next try
+static void on_ap_clients_changed() {
+    if (s_failures > 0 && !s_associated && s_attempt != wifi::Attempt::Connecting) start_retry_timer();
 }
 
 static void on_wifi_event(void *, esp_event_base_t, int32_t id, void *data) {
@@ -96,11 +115,11 @@ static void on_wifi_event(void *, esp_event_base_t, int32_t id, void *data) {
             break;
         case WIFI_EVENT_AP_STACONNECTED:
             s_ap_clients++;
-            if (s_failures > 0 && !s_associated) start_retry_timer();
+            on_ap_clients_changed();
             break;
         case WIFI_EVENT_AP_STADISCONNECTED:
             if (s_ap_clients > 0) s_ap_clients--;
-            if (s_failures > 0 && !s_associated) start_retry_timer();
+            on_ap_clients_changed();
             break;
     }
 }
@@ -110,6 +129,7 @@ static void on_ip_event(void *, esp_event_base_t, int32_t id, void *data) {
         esp_timer_stop(s_timer);
         s_failures = 0;
         s_connected = true;
+        if (s_attempt == wifi::Attempt::Connecting) s_attempt = wifi::Attempt::Connected;
         ESP_LOGI(TAG, "connected, IP " IPSTR, IP2STR(&((const ip_event_got_ip_t *)data)->ip_info.ip));
         set_ap(false);
         led::set_status(LedStatus::Connected);
@@ -153,6 +173,17 @@ static wifi_config_t make_ap_config() {
     return cfg;
 }
 
+// channel: where the router was seen, 0 if unknown
+static esp_err_t set_router(const char *ssid, const char *password, uint8_t channel = 0) {
+    wifi_config_t cfg = {};
+    // Neither field needs to be null terminated at full length
+    memcpy(cfg.sta.ssid, ssid, strnlen(ssid, sizeof(cfg.sta.ssid)));
+    memcpy(cfg.sta.password, password, strnlen(password, sizeof(cfg.sta.password)));
+    cfg.sta.scan_method = channel ? WIFI_FAST_SCAN : WIFI_ALL_CHANNEL_SCAN;
+    cfg.sta.channel = channel;
+    return esp_wifi_set_config(WIFI_IF_STA, &cfg);
+}
+
 namespace wifi {
 
 esp_err_t begin(const AppConfig &app) {
@@ -183,19 +214,20 @@ esp_err_t begin(const AppConfig &app) {
     wifi_config_t ap = make_ap_config();
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap));
     if (provisioned) {
-        wifi_config_t sta = {};
-        // Neither field needs to be null terminated at full length
-        memcpy(sta.sta.ssid, app.sta_ssid, strnlen(app.sta_ssid, sizeof(sta.sta.ssid)));
-        memcpy(sta.sta.password, app.sta_password, strnlen(app.sta_password, sizeof(sta.sta.password)));
-        sta.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
-        ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &sta));
+        ESP_ERROR_CHECK(set_router(app.sta_ssid, app.sta_password));
         ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     }
     s_ap_active = !provisioned;
 
     ESP_ERROR_CHECK(esp_wifi_start());
-    // Low latency. Must be changed to modem sleep while Bluetooth is running.
-    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
+    // For the scan before connecting, the default is 360 ms for each of the 5 GHz channels
+    wifi_scan_default_params_t scan = {};
+    scan.scan_time.active.max = SCAN_CHANNEL_MS;
+    scan.scan_time.passive = SCAN_CHANNEL_MS;
+    scan.home_chan_dwell_time = WIFI_SCAN_HOME_CHANNEL_DWELL_DEFAULT_TIME;
+    ESP_ERROR_CHECK(esp_wifi_set_scan_parameters(&scan));
+    // Low latency, but Bluetooth runs without a router and requires modem sleep
+    ESP_ERROR_CHECK(esp_wifi_set_ps(provisioned ? WIFI_PS_NONE : WIFI_PS_MIN_MODEM));
 
     if (provisioned) {
         ESP_LOGI(TAG, "connecting to %s", app.sta_ssid);
@@ -234,6 +266,9 @@ static void add_network(const wifi_ap_record_t &ap) {
     strlcpy(network.ssid, (const char *)ap.ssid, sizeof(network.ssid));
     network.rssi = ap.rssi;
     network.secure = ap.authmode != WIFI_AUTH_OPEN;
+    memcpy(network.bssid, ap.bssid, sizeof(network.bssid));
+    network.channel = ap.primary;
+    network.auth = ap.authmode;
 
     std::lock_guard<std::mutex> lock(s_networks_mutex);
     auto known = std::find_if(s_networks.begin(), s_networks.end(),
@@ -273,7 +308,7 @@ static void scan_task(void *) {
             ESP_LOGD(TAG, "scan channel %d (%s)", CHANNELS[i], esp_err_to_name(err));
         }
         i++;
-        vTaskDelay(pdMS_TO_TICKS(SCAN_PAUSE_MS));
+        if (s_ap_clients > 0 || s_connected) vTaskDelay(pdMS_TO_TICKS(SCAN_PAUSE_MS));
     }
     s_scanning = false;
     vTaskDelete(nullptr);
@@ -294,5 +329,26 @@ bool scan_result(std::vector<Network> &networks) {
     networks = s_networks;
     return running;
 }
+
+esp_err_t try_router(const char *ssid, const char *password) {
+    if (s_attempt == Attempt::Connecting || s_attempt == Attempt::Connected || s_associated) return ESP_ERR_INVALID_STATE;
+    esp_timer_stop(s_timer);
+    uint8_t channel = 0;
+    {
+        std::lock_guard<std::mutex> lock(s_networks_mutex);
+        for (const auto &network : s_networks) {
+            if (strcmp(network.ssid, ssid) == 0) channel = network.channel;
+        }
+    }
+    const esp_err_t err = set_router(ssid, password, channel);
+    if (err != ESP_OK) return err;
+    s_failures = 0;
+    s_attempt = Attempt::Connecting;
+    ESP_LOGI(TAG, "trying %s", ssid);
+    start_timer(1);
+    return ESP_OK;
+}
+
+Attempt attempt() { return s_attempt; }
 
 }  // namespace wifi

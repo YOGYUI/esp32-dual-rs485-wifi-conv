@@ -1,4 +1,6 @@
 #include "esp_log.h"
+#include "esp_system.h"
+#include "network/ble_provisioning.h"
 #include "network/tcp_bridge.h"
 #include "network/web_server.h"
 #include "network/wifi.h"
@@ -30,4 +32,10 @@ extern "C" void app_main() {
         ESP_ERROR_CHECK(s_bridge[i].begin(i, s_rs485[i], ch.tcp_port));
     }
     ESP_ERROR_CHECK(web::begin(s_bridge));
+
+    if (cfg.sta_ssid[0] == '\0') {
+        const esp_err_t err = ble_provisioning::begin();
+        if (err != ESP_OK) ESP_LOGE(TAG, "Bluetooth (%s)", esp_err_to_name(err));
+    }
+    ESP_LOGI(TAG, "free heap %lu bytes", (unsigned long)esp_get_free_heap_size());
 }
