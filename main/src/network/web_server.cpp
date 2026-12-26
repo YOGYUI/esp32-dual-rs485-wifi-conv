@@ -16,6 +16,8 @@
  * - POST /api/firmware 펌웨어 업데이트. 본문은 bin 파일 그대로
  * - POST /api/restart  선택한 기능 다시 시작
  * - POST /api/reset    공장 초기화
+ * - GET  /api/log?since=번호  그 번호보다 뒤의 시스템 로그. 로그 탭이 열려 있으면 3초마다 요청
+ * - POST /api/log/clear 시스템 로그 지우기
  *
  * 실패하면 4xx/5xx 상태와 {"error": "코드"}를 돌려줍니다. 코드에 해당하는 문장은 index.html의 ERRORS에 있습니다.
  * 요청은 웹 서버 태스크 하나에서 차례로 처리하므로, 처리 함수끼리는 동시에 실행되지 않습니다.
@@ -38,7 +40,9 @@
 #include "network/settings_json.h"
 #include "network/time_sync.h"
 #include "network/wifi.h"
+#include "lwip/sockets.h"
 #include "system/account.h"
+#include "system/event_log.h"
 #include "system/ota.h"
 
 static const char *TAG = "web";
@@ -112,8 +116,8 @@ static bool get_token(httpd_req_t *req, char (&token)[session::TOKEN_SIZE]) {
 /** 로그인한 요청인지 확인 */
 static bool is_logged_in(httpd_req_t *req) {
     char token[session::TOKEN_SIZE];
-    // 상태는 사람이 없어도 페이지가 계속 요청하므로, 사용한 것으로 보지 않아야 세션이 만료됨
-    const bool renew = strcmp(req->uri, "/api/status") != 0;
+    // 상태와 로그는 사람이 없어도 페이지가 계속 요청하므로, 사용한 것으로 보지 않아야 세션이 만료됨
+    const bool renew = strcmp(req->uri, "/api/status") != 0 && strncmp(req->uri, "/api/log?", 9) != 0;
     return get_token(req, token) && session::is_valid(token, renew);
 }
 
@@ -150,6 +154,16 @@ static cJSON *receive_json(httpd_req_t *req) {
     return json;
 }
 
+/** 요청한 기기의 IPv4 주소 (호스트 바이트 순서). 알 수 없으면 0 */
+static uint32_t client_address(httpd_req_t *req) {
+    sockaddr_storage addr = {};
+    socklen_t size = sizeof(addr);
+    if (getpeername(httpd_req_to_sockfd(req), (sockaddr *)&addr, &size) != 0) return 0;
+    if (addr.ss_family == AF_INET) return ntohl(((const sockaddr_in *)&addr)->sin_addr.s_addr);
+    // 웹 서버는 IPv6 소켓을 사용하므로 IPv4 주소가 ::ffff:a.b.c.d 형식의 마지막 4바이트에 있음
+    return ntohl(((const sockaddr_in6 *)&addr)->sin6_addr.un.u32_addr[3]);
+}
+
 /** JSON에서 문자열을 읽음. 없거나 문자열이 아니면 빈 문자열 */
 static const char *get_text(const cJSON *json, const char *name) {
     const char *text = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(json, name));
@@ -173,10 +187,12 @@ static bool check_password(httpd_req_t *req, const char *user, const char *passw
         failures = 0;
         return true;
     }
+    event_log::add(Event::LoginFailed, 0, client_address(req));
     if (++failures >= LOGIN_ATTEMPTS) {
         ESP_LOGW(TAG, "login locked after %d wrong passwords", failures);
         failures = 0;
         locked_until = esp_timer_get_time() + LOGIN_LOCK_US;
+        event_log::add(Event::LoginLocked, 0, client_address(req));
     }
     send_error(req, "403 Forbidden", "login");
     return false;
@@ -202,7 +218,9 @@ static esp_err_t post_login(httpd_req_t *req) {
     if (!json) return ESP_OK;
     const bool ok = check_password(req, get_text(json, "user"), get_text(json, "password"));
     cJSON_Delete(json);
-    return ok ? start_session(req) : ESP_OK;
+    if (!ok) return ESP_OK;
+    event_log::add(Event::Login, 0, client_address(req));
+    return start_session(req);
 }
 
 /** POST /api/logout */
@@ -234,6 +252,7 @@ static esp_err_t change_account(httpd_req_t *req, const cJSON *json) {
         ESP_LOGE(TAG, "can not save account (%s)", esp_err_to_name(err));
         return send_error(req, HTTPD_500, "save");
     }
+    event_log::add(Event::AccountChanged, 0, client_address(req));
     session::remove_all();
     return start_session(req);
 }
@@ -453,7 +472,10 @@ static esp_err_t post_config(httpd_req_t *req) {
         return send_error(req, HTTPD_500, "save");
     }
     ESP_LOGI(TAG, "settings saved");
-    return send_restart(req, apply_config(old, cfg));
+    event_log::add(Event::SettingsSaved);
+    const bool restart = apply_config(old, cfg);
+    if (restart) event_log::add(Event::Restart, (uint16_t)RestartCause::Settings);
+    return send_restart(req, restart);
 }
 
 /** POST /api/restart: { "system", "serial", "network" } 중 true인 것을 다시 시작. system이면 나머지는 필요 없음 */
@@ -474,6 +496,7 @@ static esp_err_t post_restart(httpd_req_t *req) {
             xTaskCreate(reconnect_task, "reconnect", 3072, nullptr, 5, nullptr);
         }
     }
+    if (system) event_log::add(Event::Restart, (uint16_t)RestartCause::User);
     return send_restart(req, system);
 }
 
@@ -500,6 +523,7 @@ static esp_err_t post_firmware(httpd_req_t *req) {
     };
     const char *error = ota::install(receive, req->content_len);
     if (error) {
+        event_log::add(Event::FirmwareFailed);
         // 브라우저는 모두 보낸 뒤에야 응답을 읽으므로 나머지를 받아서 버림
         char discard[256];
         while (left > 0 && receive(discard, left < sizeof(discard) ? left : sizeof(discard)) > 0) {
@@ -507,6 +531,7 @@ static esp_err_t post_firmware(httpd_req_t *req) {
         return send_error(req, HTTPD_400, error);
     }
     ESP_LOGI(TAG, "firmware installed, restarting");
+    event_log::add(Event::Restart, (uint16_t)RestartCause::Firmware);
     return send_restart(req, true);
 }
 
@@ -518,8 +543,55 @@ static esp_err_t post_reset(httpd_req_t *req) {
         ESP_LOGE(TAG, "can not erase settings (%s)", esp_err_to_name(err));
         return send_error(req, HTTPD_500, "save");
     }
+    event_log::clear();  // 접속한 기기의 IP 같은 이전 사용 기록도 남기지 않음
+    event_log::add(Event::FactoryReset, 0);
     session::remove_all();
     return send_restart(req, true);
+}
+
+/**
+ * @brief GET /api/log?since=번호: 시스템 로그
+ *
+ * 응답: {"id": 묶음 번호, "entries": [[순서, 시각, "종류", 채널, 값, 데이터, 횟수], ...]}, 오래된 순서.
+ * 500건을 한꺼번에 JSON 객체로 만들면 메모리가 많이 필요하므로, 조금씩 문자열로 만들어 나누어 보냅니다.
+ */
+static esp_err_t get_log(httpd_req_t *req) {
+    char query[32] = "", since[12] = "";
+    httpd_req_get_url_query_str(req, query, sizeof(query));
+    httpd_query_key_value(query, "since", since, sizeof(since));
+    uint32_t after = strtoul(since, nullptr, 10);
+
+    httpd_resp_set_type(req, HTTPD_TYPE_JSON);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    // 한 줄은 최대 80자: 숫자 10자리 셋, 이름 20자, 나머지 숫자와 기호
+    static constexpr size_t COUNT = 12, LINE = 80;
+    char text[COUNT * LINE];
+    event_log::Record records[COUNT];
+    int len = snprintf(text, sizeof(text), "{\"id\":%lu,\"entries\":[", (unsigned long)event_log::id());
+    esp_err_t err = httpd_resp_send_chunk(req, text, len);
+    bool first = true;
+    while (err == ESP_OK) {
+        const size_t count = event_log::read(after, records, COUNT);
+        if (count == 0) break;
+        len = 0;
+        for (size_t i = 0; i < count; i++) {
+            const event_log::Record &record = records[i];
+            len += snprintf(text + len, sizeof(text) - len, "%s[%lu,%lu,\"%s\",%u,%u,%lu,%u]", first ? "" : ",",
+                            (unsigned long)record.seq, (unsigned long)record.time, event_log::name((Event)record.event),
+                            record.channel, record.value, (unsigned long)record.data, record.repeat);
+            first = false;
+        }
+        after = records[count - 1].seq;
+        err = httpd_resp_send_chunk(req, text, len);
+    }
+    if (err == ESP_OK) err = httpd_resp_sendstr_chunk(req, "]}");
+    return err == ESP_OK ? httpd_resp_send_chunk(req, nullptr, 0) : err;
+}
+
+/** POST /api/log/clear: 시스템 로그를 모두 지움 */
+static esp_err_t post_log_clear(httpd_req_t *req) {
+    event_log::clear();
+    return send_ok(req);
 }
 
 /**
@@ -570,6 +642,8 @@ esp_err_t begin(TcpBridge (&bridges)[RS485_CHANNEL_COUNT]) {
         {"/api/firmware", HTTP_POST, protect<post_firmware>, nullptr},
         {"/api/restart", HTTP_POST, protect<post_restart>, nullptr},
         {"/api/reset", HTTP_POST, protect<post_reset>, nullptr},
+        {"/api/log", HTTP_GET, protect<get_log>, nullptr},
+        {"/api/log/clear", HTTP_POST, protect<post_log_clear>, nullptr},
     };
     for (const auto &handler : handlers) {
         if ((err = httpd_register_uri_handler(server, &handler)) != ESP_OK) return err;

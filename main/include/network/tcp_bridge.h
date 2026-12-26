@@ -20,6 +20,7 @@
 #include "network/ip_filter.h"
 #include "network/modbus.h"
 #include "peripheral/rs485.h"
+#include "system/event_log.h"
 
 /** 한쪽 방향(RS485 쪽 또는 TCP 쪽)의 통신량. 부팅한 뒤부터 누적됩니다. */
 struct Traffic {
@@ -117,7 +118,7 @@ private:
     /** Modbus 요청 하나를 RS485로 보내고 응답을 기다려 클라이언트에게 전달 */
     void modbus_request(Client &client, size_t size);
     /** 클라이언트를 끊고 자리를 비움. TCP 태스크에서만 호출 */
-    void close_client(Client &client, const char *reason);
+    void close_client(Client &client, Event event, const char *reason);
     /** 모든 클라이언트에게 데이터를 보냄 */
     void broadcast(const uint8_t *data, size_t size);
     /** 클라이언트 하나에게 데이터를 보냄. mutex_를 잡은 상태에서 호출 */

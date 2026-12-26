@@ -27,8 +27,10 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "lwip/inet.h"
 #include "mdns.h"
 #include "peripheral/led.h"
+#include "system/event_log.h"
 
 static const char *TAG = "wifi";
 
@@ -79,6 +81,7 @@ static void start_timer(uint32_t ms) {
 static void on_timer(void *) {
     if (s_associated) {
         ESP_LOGW(TAG, "no IP address from the router");
+        event_log::add(Event::WifiNoAddress);
         esp_wifi_disconnect();  // 이후의 처리는 WIFI_EVENT_STA_DISCONNECTED에서 이어짐
     } else if (s_scanning || esp_wifi_connect() != ESP_OK) {
         start_timer(RETRY_MS);  // 연결을 시작하지 못하면 이벤트도 오지 않으므로 직접 다시 예약
@@ -96,6 +99,7 @@ static void set_ap(bool enable) {
     s_ap_active = enable;
     s_ap_clients = 0;
     ESP_LOGI(TAG, "SoftAP %s", enable ? "started" : "stopped");
+    event_log::add(enable ? Event::ApStarted : Event::ApStopped);
 }
 
 /** 상황에 맞는 시간 뒤에 다시 연결하도록 예약 */
@@ -114,6 +118,7 @@ static void on_disconnected(const wifi_event_sta_disconnected_t *event) {
     s_connected = false;
     s_failures++;
     ESP_LOGW(TAG, "disconnected (reason %d, failures %d)", event->reason, s_failures.load());
+    event_log::add(Event::WifiDisconnected, event->reason);
     if (s_attempt == wifi::Attempt::Connecting) {
         if (s_failures < FAILURES_OF_ATTEMPT) {
             start_timer(RETRY_MS);
@@ -165,7 +170,11 @@ static void on_ip_event(void *, esp_event_base_t, int32_t id, void *data) {
         s_failures = 0;
         s_connected = true;
         if (s_attempt == wifi::Attempt::Connecting) s_attempt = wifi::Attempt::Connected;
-        ESP_LOGI(TAG, "connected, IP " IPSTR, IP2STR(&((const ip_event_got_ip_t *)data)->ip_info.ip));
+        const esp_ip4_addr_t ip = ((const ip_event_got_ip_t *)data)->ip_info.ip;
+        ESP_LOGI(TAG, "connected, IP " IPSTR, IP2STR(&ip));
+        wifi_ap_record_t ap = {};
+        esp_wifi_sta_get_ap_info(&ap);  // 실패하면 신호 세기는 0
+        event_log::add(Event::WifiConnected, abs(ap.rssi), ntohl(ip.addr));
         set_ap(false);
         led::set_status(LedStatus::Connected);
     } else if (id == IP_EVENT_STA_LOST_IP && s_associated) {
@@ -284,6 +293,7 @@ esp_err_t begin(const AppConfig &app) {
         return esp_wifi_connect();
     }
     ESP_LOGI(TAG, "no router configured, SoftAP %s", s_device_name);
+    event_log::add(Event::ApStarted);
     led::set_status(LedStatus::AccessPoint);
     return ESP_OK;
 }

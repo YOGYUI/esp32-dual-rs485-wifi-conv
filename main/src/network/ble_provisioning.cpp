@@ -31,6 +31,7 @@
 #include "protocomm_ble.h"
 #include "protocomm_security1.h"
 #include "system/config.h"
+#include "system/event_log.h"
 #include "wifi_provisioning/wifi_config.h"
 #include "wifi_provisioning/wifi_scan.h"
 
@@ -178,6 +179,7 @@ static void supervisor_task(void *) {
             const esp_err_t err = config::save(s_new_config);
             ESP_LOGI(TAG, "router saved (%s), restarting", esp_err_to_name(err));
             vTaskDelay(pdMS_TO_TICKS(RESTART_DELAY_MS));
+            event_log::add(Event::Restart, (uint16_t)RestartCause::Provisioned);
             esp_restart();
         }
         if (s_client_connected || attempt == wifi::Attempt::Connecting) {

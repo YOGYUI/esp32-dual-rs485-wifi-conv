@@ -11,6 +11,7 @@
 #include "esp_app_format.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
+#include "system/event_log.h"
 
 static const char *TAG = "ota";
 /** 한 번에 받아 기록하는 크기. 플래시의 섹터 크기와 같음 */
@@ -69,6 +70,8 @@ const char *install(const Source &source, size_t size) {
     if (!buffer) return "memory";
     if (!fill(source, buffer.get(), BUFFER_SIZE)) return "firmware_transfer";
     if (!is_this_project(buffer.get())) return "firmware_type";
+    const uint8_t *hash = (const uint8_t *)buffer.get() + offsetof(ImageStart, app.app_elf_sha256);
+    const uint32_t build = (uint32_t)hash[0] << 24 | hash[1] << 16 | hash[2] << 8 | hash[3];
 
     ESP_LOGI(TAG, "installing %u bytes to %s", (unsigned)size, partition->label);
     esp_ota_handle_t handle;
@@ -104,6 +107,7 @@ const char *install(const Source &source, size_t size) {
         ESP_LOGE(TAG, "image (%s)", esp_err_to_name(err));
         return "firmware_damaged";
     }
+    event_log::add(Event::FirmwareInstalled, 0, build);
     return nullptr;
 }
 
@@ -113,9 +117,25 @@ bool is_pending() {
            state == ESP_OTA_IMG_PENDING_VERIFY;
 }
 
+/** 마지막 설치 기록 뒤에 확정이나 복구 기록이 없고 빌드 번호가 다르면 되돌아온 것 */
+void log_rollback() {
+    uint32_t installed = 0;
+    event_log::Record records[16];
+    for (uint32_t after = 0; const size_t count = event_log::read(after, records, 16);) {
+        for (size_t i = 0; i < count; i++) {
+            const Event event = (Event)records[i].event;
+            if (event == Event::FirmwareInstalled) installed = records[i].data;
+            if (event == Event::FirmwareConfirmed || event == Event::FirmwareRolledBack) installed = 0;
+        }
+        after = records[count - 1].seq;
+    }
+    if (installed != 0 && installed != event_log::build_id()) event_log::add(Event::FirmwareRolledBack, 0, installed);
+}
+
 void confirm() {
     if (!is_pending()) return;
     ESP_LOGI(TAG, "new firmware confirmed");
+    event_log::add(Event::FirmwareConfirmed, 0, event_log::build_id());
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_ota_mark_app_valid_cancel_rollback());
 }
 

@@ -11,6 +11,7 @@
 #include "esp_log.h"
 #include "esp_netif_sntp.h"
 #include "esp_timer.h"
+#include "system/event_log.h"
 
 static const char *TAG = "time";
 static constexpr time_t EARLIEST = 1700000000;  ///< 이보다 이르면 아직 맞추지 않은 시계로 봄 (부팅 직후는 1970년)
@@ -32,8 +33,11 @@ void begin(const char *server) {
     esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG(s_server);
     cfg.wait_for_sync = false;
     cfg.sync_cb = [](timeval *) {
-        if (s_synced_at == 0) ESP_LOGI(TAG, "synchronized with %s", s_server);
+        const bool first = s_synced_at == 0;
         s_synced_at = uptime();
+        if (!first) return;
+        ESP_LOGI(TAG, "synchronized with %s", s_server);
+        event_log::on_time_known();
     };
     const esp_err_t err = esp_netif_sntp_init(&cfg);
     if (err != ESP_OK) ESP_LOGE(TAG, "NTP (%s)", esp_err_to_name(err));

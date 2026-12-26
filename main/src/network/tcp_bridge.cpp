@@ -107,7 +107,7 @@ void TcpBridge::apply_restart(int &listener) {
     }
     if (tcp) {
         for (auto &client : clients_) {
-            if (client.fd >= 0) close_client(client, "restart");
+            if (client.fd >= 0) close_client(client, Event::ClientRestart, "restart");
         }
         if (listener >= 0) close(listener);
         listener = -1;
@@ -237,7 +237,7 @@ bool TcpBridge::make_room() {
     }
     if (count < cfg_.max_clients) return true;
     if (cfg_.when_full == WhenFull::Reject) return false;
-    close_client(*oldest, "replaced by a new client");
+    close_client(*oldest, Event::ClientReplaced, "replaced by a new client");
     std::lock_guard<std::mutex> lock(mutex_);
     stats_.replaced++;
     return true;
@@ -268,12 +268,14 @@ void TcpBridge::accept_client(int listener) {
     }
     if (!allowed) {  // make_room보다 먼저 확인. 허용되지 않은 접속이 기존 접속을 밀어내면 안 됨
         ESP_LOGW(TAG, "CH%d: client %s is not allowed", channel_ + 1, info.ip);
+        event_log::add(Event::ClientBlocked, 0, address, channel_ + 1);  // 포트를 빼야 반복이 하나로 합쳐짐
         close(fd);
         return;
     }
 
     if (!make_room()) {
         ESP_LOGW(TAG, "CH%d: client %s refused, %d clients already connected", channel_ + 1, info.ip, cfg_.max_clients);
+        event_log::add(Event::ClientRefused, 0, address, channel_ + 1);
         close(fd);
         std::lock_guard<std::mutex> lock(mutex_);
         stats_.refused++;
@@ -301,6 +303,7 @@ void TcpBridge::accept_client(int listener) {
         client.fd = fd;
         stats_.accepted++;
         ESP_LOGI(TAG, "CH%d: client %s connected", channel_ + 1, info.ip);
+        event_log::add(Event::ClientConnected, info.port, address, channel_ + 1);
         return;
     }
     close(fd);  // 여기까지 오지 않음. max_clients는 배열 크기를 넘을 수 없음
@@ -311,13 +314,15 @@ void TcpBridge::accept_client(int listener) {
  *
  * mutex_를 잡아, RS485 태스크가 이 소켓에 보내는 도중에 닫히지 않게 합니다.
  * @param client 끊을 클라이언트
- * @param reason 로그에 남길 이유
+ * @param event  시스템 로그에 남길 종류
+ * @param reason 콘솔 로그에 남길 이유
  */
-void TcpBridge::close_client(Client &client, const char *reason) {
+void TcpBridge::close_client(Client &client, Event event, const char *reason) {
     std::lock_guard<std::mutex> lock(mutex_);
     close(client.fd);
     client.fd = -1;
     ESP_LOGI(TAG, "CH%d: client closed (%s)", channel_ + 1, reason);
+    event_log::add(event, client.info.port, client.address, channel_ + 1);
 }
 
 /** recv()가 0을 돌려주면 상대가 연결을 닫은 것. EAGAIN은 읽을 데이터가 없다는 뜻이므로 무시 */
@@ -328,9 +333,9 @@ void TcpBridge::receive(Client &client) {
         count_received(stats_.tcp, len);
         write_serial(buffer, len);
     } else if (len == 0) {
-        close_client(client, "by peer");
+        close_client(client, Event::ClientClosed, "by peer");
     } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
-        close_client(client, strerror(errno));
+        close_client(client, Event::ClientError, strerror(errno));
     }
 }
 
@@ -341,16 +346,16 @@ void TcpBridge::receive(Client &client) {
  */
 void TcpBridge::receive_modbus(Client &client) {
     const int len = recv(client.fd, client.request + client.request_size, sizeof(client.request) - client.request_size, 0);
-    if (len == 0) return close_client(client, "by peer");
+    if (len == 0) return close_client(client, Event::ClientClosed, "by peer");
     if (len < 0) {
-        if (errno != EAGAIN && errno != EWOULDBLOCK) close_client(client, strerror(errno));
+        if (errno != EAGAIN && errno != EWOULDBLOCK) close_client(client, Event::ClientError, strerror(errno));
         return;
     }
     client.request_size += len;
 
     while (true) {
         const int size = modbus::tcp_size(client.request, client.request_size);
-        if (size < 0) return close_client(client, "not Modbus TCP");
+        if (size < 0) return close_client(client, Event::ClientNotModbus, "not Modbus TCP");
         if (size == 0 || client.request_size < (size_t)size) return;
         count_received(stats_.tcp, size);
         modbus_request(client, size);
@@ -457,19 +462,24 @@ void TcpBridge::poll_sockets(int listener) {
     for (auto &client : clients_) {
         if (client.fd < 0) continue;
         const bool readable = ready > 0 && FD_ISSET(client.fd, &fds);
-        bool drop, idle;
+        bool drop, idle, allowed;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (readable) client.last_data_at = now_s();
             drop = client.drop;
+            allowed = filter_.allows(client.address);
             idle = cfg_.tcp_timeout > 0 && now_s() - client.last_data_at > cfg_.tcp_timeout;
         }
         if (drop) {
-            close_client(client, "not receiving or not allowed");
+            if (allowed) {
+                close_client(client, Event::ClientSlow, "not receiving");
+            } else {
+                close_client(client, Event::ClientRemoved, "not allowed");
+            }
             continue;
         }
         if (idle) {
-            close_client(client, "timeout");
+            close_client(client, Event::ClientTimeout, "timeout");
             continue;
         }
         if (!readable) continue;

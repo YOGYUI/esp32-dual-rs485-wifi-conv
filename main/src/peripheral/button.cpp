@@ -11,6 +11,7 @@
 #include "freertos/task.h"
 #include "peripheral/led.h"
 #include "system/config.h"
+#include "system/event_log.h"
 
 static const char *TAG = "button";
 /** 버튼을 확인하는 간격 */
@@ -49,6 +50,8 @@ static void button_task(void *) {
     ESP_LOGW(TAG, "factory reset");
     esp_err_t err = config::reset();
     if (err != ESP_OK) ESP_LOGE(TAG, "can not erase settings (%s)", esp_err_to_name(err));
+    event_log::clear();  // 접속한 기기의 IP 같은 이전 사용 기록도 남기지 않음
+    event_log::add(Event::FactoryReset, 1);
     led::set_status(LedStatus::FactoryReset);
 
     // GPIO28은 부팅 모드를 정하는 핀이므로, 손을 뗀 뒤에 다시 시작해야 정상 부팅함

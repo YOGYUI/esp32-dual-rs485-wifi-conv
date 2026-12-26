@@ -5,7 +5,7 @@
  * 전체 구조
  * - peripheral: 하드웨어 (rs485, led, button)
  * - network: 통신 (wifi, tcp_bridge, web_server, ble_provisioning, time_sync 등)
- * - system: 설정 저장(config), 관리자 계정(account), 펌웨어 업데이트(ota)
+ * - system: 설정 저장(config), 관리자 계정(account), 펌웨어 업데이트(ota), 시스템 로그(event_log)
  * - web/index.html: 설정 페이지. 펌웨어 안에 포함됨
  *
  * 데이터 흐름
@@ -32,6 +32,7 @@
 #include "peripheral/led.h"
 #include "peripheral/rs485.h"
 #include "system/config.h"
+#include "system/event_log.h"
 #include "system/ota.h"
 
 static const char *TAG = "main";
@@ -48,7 +49,7 @@ static TcpBridge s_bridge[RS485_CHANNEL_COUNT];
  *
  * 시작 순서가 중요합니다.
  * 1. 트랜시버를 수신 상태로 고정 (버스에 잡음을 내보내지 않도록 가장 먼저)
- * 2. LED, 설정 저장소, 버튼. 버튼은 이후 단계가 실패해도 초기화할 수 있도록 일찍 시작
+ * 2. 시스템 로그 (이후의 모든 일을 기록할 수 있도록 일찍 시작), LED, 설정 저장소, 버튼. 버튼은 이후 단계가 실패해도 초기화할 수 있도록 일찍 시작
  * 3. Wi-Fi (연결은 백그라운드에서 진행)
  * 4. 채널별 RS485와 TCP 브리지
  * 5. 웹 서버, NTP. 공유기가 설정되지 않았으면 블루투스 설정도 시작
@@ -58,6 +59,8 @@ static TcpBridge s_bridge[RS485_CHANNEL_COUNT];
  */
 extern "C" void app_main() {
     Rs485::hold_receive_mode();
+    event_log::init();
+    ota::log_rollback();
     led::init();
     ESP_ERROR_CHECK(config::init());
     button::init();
@@ -90,6 +93,7 @@ extern "C" void app_main() {
     for (int s = 10; ota::is_pending() && cfg.sta_ssid[0] != '\0' && !wifi::status().connected; s++) {
         if (s >= NEW_FIRMWARE_CONNECT_S) {
             ESP_LOGE(TAG, "no connection with the new firmware, going back");
+            event_log::add(Event::Restart, (uint16_t)RestartCause::NoConnection);
             esp_restart();
         }
         vTaskDelay(pdMS_TO_TICKS(1000));

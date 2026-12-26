@@ -73,6 +73,18 @@ class Converter:
         self.locked_until = self.scan_end = self.offline_until = 0
         self.started = time.time()
         self.version = "0.2.0"
+        self.clear_log()
+        now = int(time.time())
+        phone, server = 0xC0A8000B, 0xC0A8000A
+        for ago, *entry in ((90000, "boot", 0, 1, 0xA1B2C3D4), (89990, "ap_started"), (89000, "settings_saved"), (88999, "restart", 0, 0),
+                            (88990, "boot", 0, 3, 0xA1B2C3D4), (88985, "wifi_connected", 0, 52, 0xC0A80032),
+                            (80000, "client_connected", 1, 51234, server), (70000, "client_closed", 1, 51234, server),
+                            (60000, "client_blocked", 2, 0, phone), (60000, "client_blocked", 2, 0, phone),
+                            (5000, "wifi_disconnected", 0, 200), (4990, "wifi_disconnected", 0, 201), (4980, "wifi_disconnected", 0, 201),
+                            (4000, "wifi_connected", 0, 55, 0xC0A80032), (3000, "login_failed", 0, 0, phone),
+                            (2000, "firmware_rolled_back", 0, 0, 0xDEADBEEF), (1000, "boot", 0, 4, 0xA1B2C3D4)):
+            self.log(*entry, at=now - ago)
+        self.log("client_connected", 1, 40022, server, at=12)  # 시각을 모를 때의 표시
 
     def defaults(self):
         """모든 설정과 계정을 기본값으로 되돌림. config.cpp의 defaults()와 같은 값"""
@@ -88,10 +100,27 @@ class Converter:
         self.access = {"enabled": False, "allowed": []}
         self.user, self.password = "admin", "admin"
 
+    def clear_log(self):
+        """시스템 로그를 지우고 새 묶음 번호를 붙임"""
+        self.log_id, self.log_seq, self.entries = random.randrange(1, 2**32), 0, []
+
+    def log(self, name, channel=0, value=0, data=0, at=None):
+        """시스템 로그에 기록을 추가. 바로 앞과 같으면 횟수만 늘림
+
+        보드와 달리 한 묶음으로 보관함. 형식은 web_server.cpp의 get_log()와 같음
+        """
+        self.log_seq += 1
+        entry = [self.log_seq, int(time.time()) if at is None else at, name, channel, value, data, 1]
+        if self.entries and self.entries[-1][2:6] == entry[2:6]:
+            entry[6] = self.entries.pop()[6] + 1
+        self.entries = self.entries[-511:] + [entry]
+
     def restart(self):
         """다시 시작을 흉내 냄. 1초 뒤부터 restart_time초 동안 응답하지 않고 작동 시간이 0부터 다시 시작함"""
         self.offline_until = time.time() + 1 + self.restart_time
         self.started = self.offline_until - 2
+        self.log("restart", 0, 1)
+        self.log("boot", 0, 3, 0)
         return {"ok": True, "restart": True}
 
     def config(self):
@@ -339,7 +368,13 @@ class Handler(BaseHTTPRequestHandler):
         self.handle_request("POST")
 
     def post_login(self, body):
-        self.converter.check_password(body.get("user", ""), body.get("password", ""))
+        address = int(ipaddress.IPv4Address(self.client_address[0]))
+        try:
+            self.converter.check_password(body.get("user", ""), body.get("password", ""))
+        except Error:
+            self.converter.log("login_failed", data=address)
+            raise
+        self.converter.log("login", data=address)
         self.login()
 
     def post_logout(self, _):
@@ -372,6 +407,15 @@ class Handler(BaseHTTPRequestHandler):
         running = time.time() < self.converter.scan_end
         self.reply({"running": running, "networks": NETWORKS if self.converter.scan_end and not running else []})
 
+    def get_log(self, _):
+        since = re.search(r"[?&]since=(\d+)", self.path)
+        since = int(since[1]) if since else 0
+        self.reply({"id": self.converter.log_id, "entries": [entry for entry in self.converter.entries if entry[0] > since]})
+
+    def post_log_clear(self, _):
+        self.converter.clear_log()
+        self.reply({"ok": True})
+
     def post_reset(self, _):
         self.converter.defaults()
         self.converter.sessions.clear()
@@ -392,6 +436,8 @@ ROUTES = {
     ("POST", "/api/restart"): Handler.post_restart,
     ("POST", "/api/firmware"): Handler.post_firmware,
     ("POST", "/api/reset"): Handler.post_reset,
+    ("GET", "/api/log"): Handler.get_log,
+    ("POST", "/api/log/clear"): Handler.post_log_clear,
 }
 
 

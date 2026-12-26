@@ -35,6 +35,8 @@ const char *install(const Source &source, size_t size);
 
 /** @brief 실행 중인 펌웨어가 새로 설치되어 아직 확인되지 않았는지 */
 bool is_pending();
+/** 부팅할 때 호출. 설치했던 펌웨어가 아닌 것이 실행 중이면 이전 펌웨어로 돌아온 것이므로 시스템 로그에 남김 */
+void log_rollback();
 /**
  * @brief 실행 중인 펌웨어를 계속 쓰기로 확정
  *

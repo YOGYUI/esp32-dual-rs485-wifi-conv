@@ -15,6 +15,7 @@ idf_component_register(
           "src/peripheral/rs485.cpp"
           "src/system/account.cpp"
           "src/system/config.cpp"
+          "src/system/event_log.cpp"
           "src/system/ota.cpp"
      INCLUDE_DIRS
           "include"

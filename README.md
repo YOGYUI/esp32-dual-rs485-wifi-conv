@@ -75,6 +75,12 @@ Settings of a channel
 | Gap time | Idle time that ends a frame, 0: about 4 characters (4.2 ms at 9600 bps) |
 | Flow control | Half-Duplex: wait until the bus is free before sending. None: send at once. Full-Duplex: same as None, DE and /RE are tied together on this board |
 
+System log
+---
+The log tab shows restarts and their reason, Wi-Fi and TCP connections, logins and firmware updates. The latest 256 system and Wi-Fi
+entries and 256 client and login entries are kept in memory that survives a restart or crash, but not a power loss or the reset
+button. A firmware update can also clear it when the memory layout changes. The time is known after the first NTP answer.
+
 System functions of the page
 ---
 - **Time**: from an NTP server. An empty server name turns it off.
